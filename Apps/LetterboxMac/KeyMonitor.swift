@@ -17,8 +17,18 @@ final class KeyMonitor {
     }
 
     private func handle(_ event: NSEvent) -> Bool {
-        guard let model, let window = event.window, window.identifier?.rawValue.hasPrefix("main") == true, window.attachedSheet == nil,
-              let pressed = Shortcut(event: event), let action = model.shortcuts.action(for: pressed) else { return false }
+        guard let model, let window = event.window, window.attachedSheet == nil, let pressed = Shortcut(event: event) else { return false }
+        if ComposeWindows.isCompose(window) {
+            if pressed == Shortcut(key: .character("d"), modifiers: [.shift, .command]) {
+                model.composeWindows.send(from: window)
+                return true
+            }
+            // Mail-list shortcuts such as ⌫ must reach the editor, not the menu.
+            guard let action = model.shortcuts.action(for: pressed), ShortcutAction.listActions.contains(action) else { return false }
+            window.sendEvent(event)
+            return true
+        }
+        guard window.identifier?.rawValue.hasPrefix("main") == true, let action = model.shortcuts.action(for: pressed) else { return false }
         if pressed.modifiers.subtracting(.shift).isEmpty, window.firstResponder is NSText { return false }
         return model.perform(action)
     }
@@ -33,10 +43,80 @@ extension AppModel {
         case .delete where hasSelection: delete()
         case .flag where hasSelection: toggleFlag()
         case .toggleRead where hasSelection: toggleRead()
+        case .newMessage where mail.isConfigured: compose(.new)
+        case .reply where replyTarget != nil: compose(.reply)
+        case .replyAll where replyTarget != nil: compose(.replyAll)
+        case .forward where replyTarget != nil: compose(.forward)
         default: return false
         }
         Log.ui.debug("Shortcut \(action.rawValue, privacy: .public) ran from the key monitor")
         return true
+    }
+}
+
+extension ShortcutAction {
+    /// Actions on the message list, which mean nothing in a compose window.
+    static let listActions: Set<ShortcutAction> = [.archive, .delete, .flag, .toggleRead, .filterUnread, .reply, .replyAll, .forward]
+}
+
+extension AppModel {
+    /// The message a reply or forward answers: the one shown in the reader, else the conversation's newest.
+    var replyTarget: CachedMessage? {
+        guard let focused = mail.focusedConversation else { return nil }
+        if reader.conversation?.id == focused.id, let shown = reader.shown { return shown }
+        return focused.message
+    }
+
+    func compose(_ kind: ComposeKind) {
+        guard let services = mail.services else { return }
+        let factory = services.composeFactory(accounts: config.accounts)
+        if kind == .new {
+            guard let draft = factory.new(accountID: mail.composeAccountID) else {
+                mail.notice = "Add an identity under [[accounts.identities]] in config.toml to send mail."
+                return
+            }
+            openCompose(draft)
+            return
+        }
+        guard let message = replyTarget else { return }
+        Task {
+            do {
+                let draft = try await factory.respond(kind, to: message)
+                openCompose(draft)
+            } catch {
+                mail.notice = "Couldn't open the message for \(kind == .forward ? "forwarding" : "replying"): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func editDraft(_ message: CachedMessage) {
+        guard let services = mail.services else { return }
+        let factory = services.composeFactory(accounts: config.accounts)
+        Task {
+            do {
+                openCompose(try await factory.reopen(message))
+            } catch {
+                mail.notice = "Couldn't open the draft: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func openCompose(_ draft: ComposeDraft) {
+        guard let services = mail.services else { return }
+        composeWindows.open(draft, services: services, config: config, theme: theme)
+    }
+
+    func undoSend() {
+        guard let id = mail.undoableSend?.id else { return }
+        Task {
+            if let draft = await mail.undoSend(id) { openCompose(draft) }
+        }
+    }
+
+    func editFailedSend(_ id: Int64) {
+        Task {
+            if let draft = await mail.discardSend(id) { openCompose(draft) }
+        }
     }
 }
 

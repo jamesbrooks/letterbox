@@ -229,6 +229,12 @@ public final class MailCache: Sendable {
                 t.add(column: "watchRenewedAt", .datetime)
             }
         }
+        migrator.registerMigration("v5-outbox") { db in
+            try createOutbox(db)
+        }
+        migrator.registerMigration("v6-contacts") { db in
+            try createContacts(db)
+        }
         return migrator
     }
 

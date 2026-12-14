@@ -27,12 +27,17 @@ public final class MailServices: Sendable {
     public let oauth: OAuthClient
     public let isDemo: Bool
     public let actions: ActionQueue
+    public let outbox: Outbox
+    public let contacts: ContactsService
+    public let passwords: any SMTPPasswordStore
+    public let drafts: DraftSync
+    private let config = Locked(AppConfig())
     /// Demo mode only: makes the fake server receive a new message.
     public let simulateNewMail: (@Sendable () -> Void)?
     private let state: Locked<[String: AccountService]>
     private let bodyLimit = Locked(200 * 1_048_576)
 
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil) {
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = SwiftSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil) {
         self.simulateNewMail = simulateNewMail
         self.cache = cache
         self.transport = transport
@@ -41,7 +46,38 @@ public final class MailServices: Sendable {
         self.isDemo = isDemo
         let state = Locked<[String: AccountService]>([:])
         self.state = state
+        let clients: @Sendable (String) -> GmailClient? = { id in state.withLock { $0[id]?.client.with(priority: .interactive) } }
         actions = ActionQueue(cache: cache, clients: { id in state.withLock { $0[id]?.client } })
+        let config = config
+        self.passwords = passwords
+        outbox = Outbox(cache: cache, clients: clients, smtp: smtp, passwords: passwords, servers: { name in config.withLock { $0.smtp[name] } })
+        drafts = DraftSync(clients: clients)
+        contacts = ContactsService(cache: cache, transport: transport)
+    }
+
+    /// Gmail clients for sending and drafts, at interactive priority.
+    public var sendClients: @Sendable (String) -> GmailClient? {
+        let state = state
+        return { id in state.withLock { $0[id]?.client.with(priority: .interactive) } }
+    }
+
+    public func composeFactory(accounts: [AppConfig.Account]) -> ComposeFactory {
+        ComposeFactory(accounts: accounts, clients: sendClients, bodies: bodyLoader)
+    }
+
+    func setConfig(_ config: AppConfig) {
+        self.config.withLock { $0 = config }
+    }
+
+    public var currentConfig: AppConfig { config.withLock { $0 } }
+
+    /// Refreshes contacts for the signed-in accounts in the background.
+    func refreshContacts(_ config: AppConfig) {
+        let signedIn = config.accounts.compactMap { account -> (AppConfig.Account, any AccessTokenSource)? in
+            guard hasRefreshToken(account.id) else { return nil }
+            return (account, service(for: account.id, limit: config.sync.recentMessages).tokens)
+        }
+        contacts.refresh(accounts: signedIn, config: config.contacts, all: config.accounts)
     }
 
     public static func live(clientID: String?) -> MailServices? {

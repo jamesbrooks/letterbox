@@ -77,7 +77,8 @@ struct MailCommands: Commands {
     @Binding var sidebarCollapsed: Bool
 
     private var mail: MailStore? { model?.mail }
-    private var hasSelection: Bool { mail?.listSelection.isEmpty == false }
+    private var hasSelection: Bool { mail?.listSelection.isEmpty == false && model?.isComposeKey != true }
+    private var canReply: Bool { model?.replyTarget != nil && model?.isComposeKey != true }
 
     private func shortcut(_ action: ShortcutAction) -> KeyboardShortcut? {
         let shortcut = shortcuts[action]
@@ -87,9 +88,9 @@ struct MailCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Message") {}
+            Button("New Message") { model?.compose(.new) }
                 .keyboardShortcut(shortcut(.newMessage))
-                .disabled(true)
+                .disabled(mail?.isConfigured != true)
         }
         CommandGroup(after: .textEditing) {
             Button("Mailbox Search") { model?.searchRequests += 1 }
@@ -116,15 +117,19 @@ struct MailCommands: Commands {
             }
         }
         CommandMenu("Message") {
-            Button("Reply") {}
+            Button("Send") { model?.composeWindows.send(from: NSApp.keyWindow) }
+                .keyboardShortcut("d", modifiers: [.shift, .command])
+                .disabled(model?.isComposeKey != true)
+            Divider()
+            Button("Reply") { model?.compose(.reply) }
                 .keyboardShortcut(shortcut(.reply))
-                .disabled(true)
-            Button("Reply All") {}
+                .disabled(!canReply)
+            Button("Reply All") { model?.compose(.replyAll) }
                 .keyboardShortcut(shortcut(.replyAll))
-                .disabled(true)
-            Button("Forward") {}
+                .disabled(!canReply)
+            Button("Forward") { model?.compose(.forward) }
                 .keyboardShortcut(shortcut(.forward))
-                .disabled(true)
+                .disabled(!canReply)
             Divider()
             Button(mail?.selectionIsUnread == false && hasSelection ? "Mark as Unread" : "Mark as Read") { model?.toggleRead() }
                 .keyboardShortcut(shortcut(.toggleRead))

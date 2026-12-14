@@ -23,19 +23,27 @@ struct LetterboxMacApp: App {
                     configStore.start()
                     let model = AppModel.make(config: configStore.config)
                     model.reader.palette = configStore.theme.readerPalette
+                    model.theme = configStore.theme
                     model.shortcuts = configStore.config.shortcuts
                     self.model = model
                 }
                 .onChange(of: configStore.config) { _, config in
                     model?.mail.apply(config)
                     model?.shortcuts = config.shortcuts
+                    model?.config = config
                 }
-                .onChange(of: configStore.theme) { _, theme in model?.reader.palette = theme.readerPalette }
+                .onChange(of: configStore.theme) { _, theme in
+                    model?.reader.palette = theme.readerPalette
+                    model?.theme = theme
+                }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .commands {
             MailCommands(model: model, shortcuts: configStore.config.shortcuts, sidebarCollapsed: $sidebarCollapsed)
+        }
+        Settings {
+            SettingsView(model: model, config: configStore.config)
         }
     }
 }
@@ -47,6 +55,11 @@ final class AppModel {
     let reader: ReaderStore
     var isSearchFocused = false
     var shortcuts = Shortcuts()
+    var config = AppConfig()
+    var theme = Theme.baseline
+    /// A compose window is the key window, so mail actions stay out of its way.
+    var isComposeKey = false
+    @ObservationIgnored let composeWindows = ComposeWindows()
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -74,6 +87,8 @@ final class AppModel {
     }
 
     private func start(config: AppConfig) {
+        self.config = config
+        composeWindows.model = self
         mail.notifier = { Notifier.shared.post($0) }
         Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }
         mail.apply(config)

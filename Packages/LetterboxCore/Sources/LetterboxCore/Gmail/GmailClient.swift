@@ -37,6 +37,26 @@ struct ModifyRequest: Codable {
     var removeLabelIds: [String]
 }
 
+struct UploadMetadata: Codable {
+    var threadId: String?
+    var labelIds: [String]?
+}
+
+struct DraftMetadata: Codable {
+    var id: String?
+    var message: UploadMetadata
+}
+
+public struct DraftRef: Codable, Sendable, Equatable {
+    public var id: String
+    public var message: MessageRef?
+}
+
+struct DraftList: Codable {
+    var drafts: [DraftRef]?
+    var nextPageToken: String?
+}
+
 struct WatchRequest: Codable {
     var topicName: String
 }
@@ -53,6 +73,7 @@ public struct WatchResponse: Codable, Sendable, Equatable {
 
 public struct GmailClient: Sendable {
     public static let baseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
+    public static let uploadURL = URL(string: "https://gmail.googleapis.com/upload/gmail/v1/users/me/")!
     public static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID"]
 
     private let transport: any HTTPTransport
@@ -91,6 +112,19 @@ public struct GmailClient: Sendable {
 
     public func messages(labelIDs: [String] = [], query: String? = nil, pageToken: String? = nil, maxResults: Int = 100) async throws -> MessageList {
         try await get("messages", listQuery(labelIDs: labelIDs, query: query, pageToken: pageToken, maxResults: maxResults))
+    }
+
+    /// The headers reply rules need, which the cache doesn't keep.
+    public func replyHeaders(messageID: String) async throws -> GmailMessage {
+        let names = ["From", "To", "Cc", "Reply-To", "Delivered-To", "Subject", "Date", "Message-ID", "References", "In-Reply-To"]
+        return try await get("messages/\(messageID)", [URLQueryItem(name: "format", value: "metadata")] + names.map { URLQueryItem(name: "metadataHeaders", value: $0) })
+    }
+
+    /// The message's RFC 822 bytes.
+    public func rawMessage(id: String) async throws -> Data {
+        let message = try await message(id: id, format: .raw)
+        guard let raw = message.raw, let data = Data(base64URLEncoded: raw) else { throw GmailError.decoding("raw message") }
+        return data
     }
 
     public func message(id: String, format: MessageFormat) async throws -> GmailMessage {
@@ -144,6 +178,73 @@ public struct GmailClient: Sendable {
             return try JSONDecoder().decode(WatchResponse.self, from: data)
         } catch {
             throw GmailError.decoding("WatchResponse: \(error)")
+        }
+    }
+
+    // MARK: Sending and drafts
+
+    /// Sends a raw RFC 822 message; Gmail delivers it (Bcc included) and keeps it in Sent.
+    public func sendMessage(raw: Data, threadID: String?) async throws -> MessageRef {
+        try await upload("messages/send", method: "POST", metadata: UploadMetadata(threadId: threadID), raw: raw)
+    }
+
+    /// Adds a message to the mailbox without sending it, dated by its Date header.
+    public func insertMessage(raw: Data, labelIDs: [String], threadID: String?) async throws -> MessageRef {
+        try await upload("messages", method: "POST", query: [URLQueryItem(name: "internalDateSource", value: "dateHeader")], metadata: UploadMetadata(threadId: threadID, labelIds: labelIDs), raw: raw)
+    }
+
+    public func createDraft(raw: Data, threadID: String?) async throws -> DraftRef {
+        try await upload("drafts", method: "POST", metadata: DraftMetadata(message: UploadMetadata(threadId: threadID)), raw: raw)
+    }
+
+    public func updateDraft(id: String, raw: Data, threadID: String?) async throws -> DraftRef {
+        try await upload("drafts/\(id)", method: "PUT", metadata: DraftMetadata(id: id, message: UploadMetadata(threadId: threadID)), raw: raw)
+    }
+
+    public func deleteDraft(id: String) async throws {
+        var request = request("drafts/\(id)", [])
+        request.httpMethod = "DELETE"
+        _ = try await send(request)
+    }
+
+    /// The draft that holds a message, found by paging through the drafts list.
+    public func draftID(forMessage messageID: String) async throws -> String? {
+        var pageToken: String?
+        repeat {
+            var query = [URLQueryItem(name: "maxResults", value: "500")]
+            if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+            let list: DraftList = try await get("drafts", query)
+            if let match = list.drafts?.first(where: { $0.message?.id == messageID }) { return match.id }
+            pageToken = list.nextPageToken
+        } while pageToken != nil
+        return nil
+    }
+
+    /// Messages carrying this Message-ID, optionally within one label (for example Sent).
+    public func messages(rfc822MessageID: String, labelID: String? = nil) async throws -> [MessageRef] {
+        let bare = rfc822MessageID.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+        return try await messages(labelIDs: labelID.map { [$0] } ?? [], query: "rfc822msgid:\(bare)", maxResults: 10).messages ?? []
+    }
+
+    private func upload<Metadata: Encodable, Result: Decodable>(_ path: String, method: String, query: [URLQueryItem] = [], metadata: Metadata, raw: Data) async throws -> Result {
+        var components = URLComponents(url: Self.uploadURL.appending(path: path), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "uploadType", value: "multipart")] + query
+        var request = URLRequest(url: components.url!)
+        request.httpMethod = method
+        let boundary = "lb-upload-\(UUID().uuidString)"
+        request.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var body = Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8)
+        body += (try? JSONEncoder().encode(metadata)) ?? Data("{}".utf8)
+        body += Data("\r\n--\(boundary)\r\nContent-Type: message/rfc822\r\n\r\n".utf8)
+        body += raw
+        body += Data("\r\n--\(boundary)--\r\n".utf8)
+        request.httpBody = body
+        let data = try await send(request)
+        do {
+            return try JSONDecoder().decode(Result.self, from: data)
+        } catch {
+            throw GmailError.decoding("\(Result.self): \(error)")
         }
     }
 

@@ -45,6 +45,16 @@ public struct BodyLoader: Sendable {
         }
     }
 
+    /// The stored body (fetching it if needed), unrendered, for quoting in a reply or forward.
+    @concurrent public func content(of message: CachedMessage) async throws -> CachedBody {
+        try await cachedOrFetched(message)
+    }
+
+    @concurrent public func attachmentData(_ attachment: AttachmentInfo, of message: CachedMessage) async throws -> Data {
+        guard let client = clients(message.accountID), let attachmentID = attachment.attachmentID else { throw GmailError.notFound }
+        return try await client.attachment(messageID: message.messageID, attachmentID: attachmentID)
+    }
+
     private func cachedOrFetched(_ message: CachedMessage) async throws -> CachedBody {
         if let body = try cache.body(messageID: message.messageID, accountID: message.accountID) { return body }
         guard let client = clients(message.accountID) else { throw AuthError.signInRequired }

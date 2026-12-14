@@ -16,6 +16,14 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         public var text: String?
         public var attachments: [Attachment]
         public var historyID = 0
+        public var rfcMessageID: String?
+        public var deliveredTo: [String] = []
+        public var replyTo: String?
+        public var bcc = ""
+        public var inReplyTo: String?
+        public var references: String?
+        /// The raw message as uploaded through send, insert or drafts.
+        public var raw: Data?
 
         public init(id: String, threadID: String? = nil, labelIDs: [String] = ["INBOX"], from: String = "Sender <sender@example.com>", to: String = "me@example.com", cc: String = "", subject: String = "Subject", date: Date = .now, html: String? = nil, text: String? = "Hello", attachments: [Attachment] = []) {
             self.id = id
@@ -59,6 +67,7 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         var history: [HistoryRecord] = []
         var historyID = 1000
         var oldestHistoryID = 0
+        var drafts: [String: String] = [:]
     }
 
     public struct Failure: Sendable {
@@ -96,6 +105,8 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     private var completed: [(path: String, at: Date)] = []
     public var historyPageSize = 500
     private var watches: [String: String] = [:]
+    private var nextID = 0
+    private var uploads: [(email: String, path: String, metadata: [String: Any], raw: Data)] = []
     private var publisher: (@Sendable (_ topic: String, _ data: Data) -> Void)?
 
     /// Called, like Gmail's push, with the topic and JSON notice whenever a watched mailbox changes.
@@ -208,12 +219,80 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     }
 
     public func delete(_ id: String, in email: String) {
-        lock.withLock {
-            guard let message = accounts[email]?.messages.removeValue(forKey: id) else { return }
-            accounts[email]!.historyID += 1
-            accounts[email]!.history.append(HistoryRecord(id: String(accounts[email]!.historyID), messagesDeleted: [.init(message: ref(message))]))
-            publishLocked(email)
+        lock.withLock { removeLocked(id, in: email) }
+    }
+
+    private func removeLocked(_ id: String, in email: String) {
+        guard let message = accounts[email]?.messages.removeValue(forKey: id) else { return }
+        accounts[email]!.historyID += 1
+        accounts[email]!.history.append(HistoryRecord(id: String(accounts[email]!.historyID), messagesDeleted: [.init(message: ref(message))]))
+        publishLocked(email)
+    }
+
+    private func addLocked(_ message: Message, to email: String) {
+        var message = message
+        accounts[email]!.historyID += 1
+        message.historyID = accounts[email]!.historyID
+        accounts[email]!.messages[message.id] = message
+        accounts[email]!.history.append(HistoryRecord(id: String(message.historyID), messagesAdded: [.init(message: ref(message))]))
+        publishLocked(email)
+    }
+
+    private func handleUpload(_ parts: [String], email: String, request: URLRequest) -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        guard let (metadata, raw) = Self.splitUpload(request) else { return respond(url, 400, ["error": ["code": 400, "message": "Bad upload"]]) }
+        let kind = parts.joined(separator: "/").hasPrefix("drafts") ? "drafts" : parts.joined(separator: "/")
+        uploads.append((email, kind, metadata, raw))
+        nextID += 1
+        let id = "up-\(nextID)"
+        let messageMeta = (metadata["message"] as? [String: Any]) ?? metadata
+        var threadID = messageMeta["threadId"] as? String
+        if let given = threadID, !accounts[email]!.messages.values.contains(where: { $0.threadID == given }) {
+            return notFound(url)
         }
+        threadID = threadID ?? id
+        let date = MIMEParser.parse(raw).header("Date").flatMap(Self.parseDate) ?? .now
+        switch (kind, request.httpMethod) {
+        case ("messages/send", "POST"):
+            addLocked(Self.message(fromRaw: raw, id: id, threadID: threadID!, labelIDs: ["SENT"], date: date), to: email)
+            return respond(url, 200, MessageRef(id: id, threadId: threadID!))
+        case ("messages", "POST"):
+            let labels = metadata["labelIds"] as? [String] ?? []
+            addLocked(Self.message(fromRaw: raw, id: id, threadID: threadID!, labelIDs: labels, date: date), to: email)
+            return respond(url, 200, MessageRef(id: id, threadId: threadID!))
+        case ("drafts", "POST"):
+            let draftID = "d-\(nextID)"
+            accounts[email]!.drafts[draftID] = id
+            addLocked(Self.message(fromRaw: raw, id: id, threadID: threadID!, labelIDs: ["DRAFT"], date: date), to: email)
+            return respond(url, 200, DraftRef(id: draftID, message: MessageRef(id: id, threadId: threadID!)))
+        case ("drafts", "PUT"):
+            guard parts.count == 2, let old = accounts[email]!.drafts[parts[1]] else { return notFound(url) }
+            removeLocked(old, in: email)
+            accounts[email]!.drafts[parts[1]] = id
+            addLocked(Self.message(fromRaw: raw, id: id, threadID: threadID!, labelIDs: ["DRAFT"], date: date), to: email)
+            return respond(url, 200, DraftRef(id: parts[1], message: MessageRef(id: id, threadId: threadID!)))
+        default:
+            return notFound(url)
+        }
+    }
+
+    static func parseDate(_ text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
+        return formatter.date(from: text)
+    }
+
+    static func splitUpload(_ request: URLRequest) -> ([String: Any], Data)? {
+        guard let type = request.value(forHTTPHeaderField: "Content-Type"), let range = type.range(of: "boundary="), let body = request.httpBody else { return nil }
+        let boundary = Data("--\(type[range.upperBound...])".utf8)
+        let separator = Data("\r\n\r\n".utf8)
+        guard let first = body.range(of: boundary), let metaStart = body.range(of: separator, in: first.upperBound ..< body.endIndex),
+              let second = body.range(of: boundary, in: metaStart.upperBound ..< body.endIndex),
+              let rawStart = body.range(of: separator, in: second.upperBound ..< body.endIndex),
+              let end = body.range(of: Data("\r\n".utf8) + boundary, options: .backwards) else { return nil }
+        let metadata = (try? JSONSerialization.jsonObject(with: body[metaStart.upperBound ..< second.lowerBound])) as? [String: Any] ?? [:]
+        return (metadata, Data(body[rawStart.upperBound ..< end.lowerBound]))
     }
 
     public func expireHistory(for email: String) {
@@ -222,6 +301,52 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
 
     public func message(_ id: String, in email: String) -> Message? {
         lock.withLock { accounts[email]?.messages[id] }
+    }
+
+    public func messages(in email: String) -> [Message] {
+        lock.withLock { accounts[email].map { Array($0.messages.values) } ?? [] }
+    }
+
+    /// Makes a seeded DRAFT message a draft Gmail knows about.
+    public func registerDraft(messageID: String, in email: String) {
+        lock.withLock { accounts[email]?.drafts["d-\(messageID)"] = messageID }
+    }
+
+    /// Draft id to message id.
+    public func drafts(in email: String) -> [String: String] {
+        lock.withLock { accounts[email]?.drafts ?? [:] }
+    }
+
+    /// Raw messages uploaded to `messages/send`, `messages` (insert) or `drafts`, in order.
+    public func uploaded(_ kind: String) -> [(email: String, threadID: String?, labelIDs: [String], raw: Data)] {
+        lock.withLock {
+            uploads.filter { $0.path == kind }.map { ($0.email, $0.metadata["threadId"] as? String ?? ($0.metadata["message"] as? [String: Any])?["threadId"] as? String, $0.metadata["labelIds"] as? [String] ?? [], $0.raw) }
+        }
+    }
+
+    /// Builds a stored message from raw MIME, the way Gmail reads an upload.
+    public static func message(fromRaw raw: Data, id: String, threadID: String, labelIDs: [String], date: Date = .now) -> Message {
+        let parsed = MIMEParser.parse(raw)
+        var text: String?
+        var html: String?
+        var attachments: [Attachment] = []
+        for leaf in parsed.leaves {
+            let isFile = leaf.filename != nil || leaf.contentID != nil
+            if !isFile && leaf.contentType == "text/plain" && text == nil {
+                text = leaf.text
+            } else if !isFile && leaf.contentType == "text/html" && html == nil {
+                html = leaf.text
+            } else if isFile {
+                attachments.append(Attachment(filename: leaf.filename ?? "attachment", mimeType: leaf.contentType, data: leaf.body, contentID: leaf.header("Content-Disposition")?.lowercased().hasPrefix("inline") == true ? leaf.contentID : nil))
+            }
+        }
+        var message = Message(id: id, threadID: threadID, labelIDs: labelIDs, from: parsed.header("From") ?? "", to: parsed.header("To") ?? "", cc: parsed.header("Cc") ?? "", subject: MIMEHeader.decode(parsed.header("Subject") ?? ""), date: date, html: html, text: text, attachments: attachments)
+        message.rfcMessageID = parsed.header("Message-ID")
+        message.bcc = parsed.header("Bcc") ?? ""
+        message.inReplyTo = parsed.header("In-Reply-To")
+        message.references = parsed.header("References")
+        message.raw = raw
+        return message
     }
 
     // MARK: Transport
@@ -312,11 +437,18 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             window.append((now, cost))
             spent[email] = window
         }
-        let path = url.path.replacingOccurrences(of: "/gmail/v1/users/me/", with: "")
+        let isUpload = url.path.hasPrefix("/upload/")
+        let path = url.path.replacingOccurrences(of: "/upload/gmail/v1/users/me/", with: "").replacingOccurrences(of: "/gmail/v1/users/me/", with: "")
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let value = { (name: String) in query.first { $0.name == name }?.value }
         let values = { (name: String) in query.filter { $0.name == name }.compactMap(\.value) }
         let parts = path.split(separator: "/").map(String.init)
+        if isUpload { return handleUpload(parts, email: email, request: request) }
+        if request.httpMethod == "DELETE", parts.first == "drafts", parts.count == 2 {
+            guard let messageID = accounts[email]!.drafts.removeValue(forKey: parts[1]) else { return notFound(url) }
+            removeLocked(messageID, in: email)
+            return (Data(), HTTPURLResponse(url: url, statusCode: 204, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        }
         if request.httpMethod == "POST" { return handlePost(parts, email: email, request: request) }
 
         switch parts.first {
@@ -353,6 +485,9 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             guard !messages.isEmpty else { return notFound(url) }
             let format = value("format") ?? "full"
             return respond(url, 200, GmailThread(id: parts[1], historyId: String(messages.map(\.historyID).max()!), snippet: nil, messages: messages.map { encode($0, format: format) }))
+        case "drafts" where parts.count == 1:
+            let list = account.drafts.sorted { $0.key < $1.key }.map { DraftRef(id: $0.key, message: MessageRef(id: $0.value, threadId: account.messages[$0.value]?.threadID ?? $0.value)) }
+            return respond(url, 200, ["drafts": list.map { ["id": $0.id, "message": ["id": $0.message!.id, "threadId": $0.message!.threadId]] }] as [String: Any])
         case "history":
             guard let start = Int(value("startHistoryId") ?? ""), start >= account.oldestHistoryID else { return notFound(url) }
             let records = account.history.filter { Int($0.id)! > start }
@@ -396,6 +531,10 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     private func filtered(_ account: Account, labelIDs: [String], query: String?) -> [Message] {
         var messages = Array(account.messages.values).filter { !$0.labelIDs.contains("SPAM") && !$0.labelIDs.contains("TRASH") || labelIDs.contains("SPAM") || labelIDs.contains("TRASH") }
         if !labelIDs.isEmpty { messages = messages.filter { message in labelIDs.allSatisfy(message.labelIDs.contains) } }
+        if let query, query.hasPrefix("rfc822msgid:") {
+            let wanted = String(query.dropFirst("rfc822msgid:".count)).trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+            return messages.filter { $0.rfcMessageID?.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")) == wanted }
+        }
         if let query, !query.isEmpty {
             let wanted = query.components(separatedBy: " OR ").map { term -> String in
                 switch term.trimmingCharacters(in: .whitespaces).lowercased() {
@@ -438,14 +577,29 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             internalDate: String(Int64(message.date.timeIntervalSince1970 * 1000))
         )
         guard format != "minimal" else { return result }
+        if format == "raw" {
+            let raw = message.raw ?? MIMEBuilder.build(OutgoingMessage(
+                from: EmailAddress.parse(message.from) ?? EmailAddress(name: nil, address: "unknown@example.com"),
+                to: EmailAddress.parseList(message.to), cc: EmailAddress.parseList(message.cc), subject: message.subject,
+                html: message.html ?? BodyRenderer.plainTextHTML(message.text ?? ""), text: message.text ?? "",
+                attachments: message.attachments.map { OutgoingAttachment(filename: $0.filename, mimeType: $0.mimeType, data: $0.data, contentID: $0.contentID) },
+                messageID: message.rfcMessageID ?? "<\(message.id)@fake.example>", date: message.date))
+            result.raw = raw.base64URLEncoded
+            return result
+        }
         var headers = [
             GmailHeader(name: "From", value: message.from),
             GmailHeader(name: "To", value: message.to),
             GmailHeader(name: "Subject", value: message.subject),
             GmailHeader(name: "Date", value: message.date.formatted(.iso8601)),
-            GmailHeader(name: "Message-ID", value: "<\(message.id)@fake.example>"),
+            GmailHeader(name: "Message-ID", value: message.rfcMessageID ?? "<\(message.id)@fake.example>"),
         ]
         if !message.cc.isEmpty { headers.append(GmailHeader(name: "Cc", value: message.cc)) }
+        if !message.bcc.isEmpty { headers.append(GmailHeader(name: "Bcc", value: message.bcc)) }
+        headers += message.deliveredTo.map { GmailHeader(name: "Delivered-To", value: $0) }
+        if let replyTo = message.replyTo { headers.append(GmailHeader(name: "Reply-To", value: replyTo)) }
+        if let inReplyTo = message.inReplyTo { headers.append(GmailHeader(name: "In-Reply-To", value: inReplyTo)) }
+        if let references = message.references { headers.append(GmailHeader(name: "References", value: references)) }
         if format == "metadata" {
             result.payload = GmailPart(mimeType: "multipart/mixed", headers: headers)
             return result

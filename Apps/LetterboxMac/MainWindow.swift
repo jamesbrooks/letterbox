@@ -31,6 +31,16 @@ struct MainWindow: View {
         .onChange(of: model?.mail.listSelection.focus) { _, _ in
             model?.reader.show(model?.mail.focusedConversation)
         }
+        .overlay(alignment: .bottom) {
+            if let model { OutboxOverlay(model: model).padding(.bottom, 18) }
+        }
+        .sheet(item: Binding(get: { model?.mail.passwordNeeded.map { PasswordPrompt(server: $0.server, username: $0.username) } }, set: { if $0 == nil { model?.mail.passwordNeeded = nil } })) { prompt in
+            PasswordSheet(prompt: prompt) { password in
+                guard let model, let server = model.config.smtp[prompt.server] else { return }
+                try? model.mail.services?.passwords.setPassword(password, for: server.username)
+                model.mail.smtpPasswordSaved()
+            }
+        }
     }
 
     private var paneBorder: some View {
@@ -39,6 +49,48 @@ struct MainWindow: View {
 
     private func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.2)) { sidebarCollapsed.toggle() }
+    }
+}
+
+/// Undo Send while the undo window is open, and any messages that couldn't be sent.
+private struct OutboxOverlay: View {
+    @Environment(\.theme) private var theme
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(model.mail.outbox.filter { $0.state == .failed }) { item in
+                toast {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Metrics.flag)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Not sent: \(item.subject.isEmpty ? "(No Subject)" : item.subject)").fontWeight(.semibold)
+                        if let error = item.lastError { Text(error).font(.system(size: 11)).foregroundStyle(theme.color(.secondaryText)).lineLimit(2) }
+                    }
+                    Button(item.accepted ? "Retry Copy" : "Retry") { model.mail.retrySend(item.id) }
+                    if !item.accepted { Button("Edit") { model.editFailedSend(item.id) } }
+                    Button("Discard") { Task { _ = await model.mail.discardSend(item.id) } }
+                }
+            }
+            if let pending = model.mail.undoableSend {
+                toast {
+                    Image(systemName: "paperplane")
+                    Text("Sending “\(pending.subject.isEmpty ? "(No Subject)" : pending.subject)”")
+                    Button("Undo Send") { model.undoSend() }
+                        .keyboardShortcut("z", modifiers: .command)
+                }
+            }
+        }
+        .frame(maxWidth: 560)
+    }
+
+    private func toast<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 10) { content() }
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(theme.color(.divider)))
+            .shadow(color: .black.opacity(0.18), radius: 10, y: 3)
     }
 }
 

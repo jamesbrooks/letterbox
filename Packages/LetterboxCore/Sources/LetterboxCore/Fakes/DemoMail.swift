@@ -5,6 +5,7 @@ import Foundation
 public enum DemoMail {
     public static func services(accounts: [AppConfig.Account], messagesPerAccount: Int = 1500, now: Date = .now) throws -> MailServices {
         let server = FakeGmailServer()
+        let people = FakePeopleServer(fallback: server)
         let tokens = MemoryTokenStore()
         let accounts = accounts.isEmpty ? [
             AppConfig.Account(id: "personal", name: "Personal", gmail: "personal@example.com"),
@@ -17,9 +18,14 @@ public enum DemoMail {
             server.addAccount(account.gmail, labels: labels)
             try tokens.setRefreshToken(server.issueRefreshToken(for: account.gmail), for: account.id)
             let me = account.identities.first?.address ?? account.gmail
-            server.seed(messages(index: index, me: me, count: messagesPerAccount, now: now), to: account.gmail)
+            let alias = account.identities.compactMap(\.catchAllDomain).first.map { "orders@\($0)" }
+            server.seed(messages(index: index, me: me, alias: alias, gmail: account.gmail, count: messagesPerAccount, now: now), to: account.gmail)
+            if index == 0 { server.registerDraft(messageID: "p-draft", in: account.gmail) }
+            for (number, person) in demoContacts(index: index).enumerated() {
+                people.put(Person(resourceName: "people/\(index)-\(number)", name: person.0, emails: [person.1]), source: number % 3 == 2 ? .other : .saved, for: account.gmail)
+            }
         }
-        let pubsub = FakePubSubServer(fallback: server, pullWait: 50)
+        let pubsub = FakePubSubServer(fallback: people, pullWait: 50)
         server.setPublisher { topic, data in pubsub.publish(topic: topic, data: data) }
         let arrivals = Arrivals(server: server, accounts: accounts)
         return MailServices(
@@ -27,6 +33,8 @@ public enum DemoMail {
             transport: pubsub,
             tokenStore: tokens,
             oauth: OAuthConfiguration(clientID: "demo.apps.googleusercontent.com")!,
+            smtp: RecordingSMTPTransport(ownedDomains: Set(accounts.flatMap { $0.identities.flatMap { [$0.catchAllDomain, $0.address.split(separator: "@").last.map(String.init)].compactMap { $0?.lowercased() } } })),
+            passwords: MemorySMTPPasswordStore(),
             isDemo: true,
             simulateNewMail: { arrivals.deliver() }
         )
@@ -59,7 +67,13 @@ public enum DemoMail {
         }
     }
 
-    static func messages(index: Int, me: String, count: Int, now: Date) -> [FakeGmailServer.Message] {
+    static func demoContacts(index: Int) -> [(String, String)] {
+        index == 0
+            ? [("Sam Lee", "sam@example.net"), ("Mum", "mum@example.net"), ("Alex Morgan", "alex@example.org"), ("Priyanka Rao", "priyanka@example.net"), ("Corner Bakery", "hello@bakery.example"), ("Pat Ellis", "pat@example.org")]
+            : [("Priya Shah", "priya@studio.example"), ("Tom Reid", "tom@studio.example"), ("Dana Cole", "dana@client.example"), ("Pat Ng", "pat@studio.example"), ("Ravi Kim", "ravi@studio.example"), ("Jan Ito", "jan@studio.example")]
+    }
+
+    static func messages(index: Int, me: String, alias: String? = nil, gmail: String = "", count: Int, now: Date) -> [FakeGmailServer.Message] {
         let prefix = index == 0 ? "p" : "w"
         let minute: (Double) -> Date = { now.addingTimeInterval(-$0 * 60) }
         let day = 1440.0
@@ -92,6 +106,10 @@ public enum DemoMail {
             add("flight", labels: ["INBOX", "STARRED", "Label_3"], from: "Harbour Air <bookings@harbourair.example>", subject: "Your booking is confirmed", minutesAgo: 4 * day, text: "Perth to Melbourne, 19 December. Check in opens 24 hours before.\n\nBooking reference: QX7F2L\nManage your booking at https://harbourair.example/manage")
             add("club", labels: ["INBOX"], from: "Chess Club Committee <committee@club.example>", subject: "Minutes from the November meeting", minutesAgo: 12 * day, text: "Attached are the minutes and the 2027 calendar draft.", attachments: [FakeGmailServer.Attachment(filename: "minutes.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%minutes\n".utf8))])
             add("draft", labels: ["DRAFT"], from: mine, to: "Sam Lee <sam@example.net>", subject: "Weekend ride?", minutesAgo: 30, text: "Keen for a ride on Saturday morning?")
+            if let alias {
+                add("alias", labels: ["INBOX", "UNREAD"], from: "Parcel Shop <orders@parcels.example>", to: "Undisclosed recipients:;", subject: "Your parcel is on its way", minutesAgo: 45, text: "Order 4471 left the warehouse today. Reply to this email if anything looks wrong.")
+                list[list.count - 1].deliveredTo = [gmail, alias]
+            }
         } else {
             add("pr1", thread: "pr", from: "Priya Shah <priya@studio.example>", subject: "[Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 300, text: "Priya Shah opened pull request #9964.")
             add("pr2", thread: "pr", from: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 120, text: "Looks good, one question about the CSV header.")

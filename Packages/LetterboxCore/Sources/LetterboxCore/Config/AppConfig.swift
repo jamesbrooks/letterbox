@@ -46,7 +46,7 @@ public struct AppConfig: Equatable, Sendable {
         public var identities: [Identity] = []
     }
 
-    public struct Identity: Equatable, Sendable {
+    public struct Identity: Hashable, Sendable {
         public var address: String
         public var name: String
         public var isDefault = false

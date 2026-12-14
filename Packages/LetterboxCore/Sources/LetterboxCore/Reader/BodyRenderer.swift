@@ -118,6 +118,41 @@ public enum BodyRenderer {
         }
     }
 
+    /// The body's HTML without scripts, frames, forms, handlers or `javascript:` links, `cid:` images inlined, for quoting in a reply.
+    public static func sanitizedFragment(_ html: String, inlineImages: [String: String]) -> String {
+        do {
+            let document = try SwiftSoup.parse(html)
+            document.outputSettings().prettyPrint(pretty: false)
+            for tag in removedTags { try document.select(tag).remove() }
+            for element in try document.getAllElements().array() {
+                guard let attributes = element.getAttributes() else { continue }
+                for attribute in attributes.asList() {
+                    let key = attribute.getKey().lowercased()
+                    let value = attribute.getValue().trimmingCharacters(in: .whitespacesAndNewlines)
+                    let lower = value.lowercased()
+                    if key.hasPrefix("on") {
+                        try element.removeAttr(attribute.getKey())
+                    } else if urlAttributes.contains(key) {
+                        if lower.hasPrefix("javascript:") || lower.hasPrefix("vbscript:") || (lower.hasPrefix("data:") && key == "href") {
+                            try element.removeAttr(attribute.getKey())
+                        } else if lower.hasPrefix("cid:") {
+                            let cid = String(value.dropFirst(4))
+                            if let data = inlineImages[cid] ?? inlineImages[cid.removingPercentEncoding ?? cid] {
+                                try element.attr(attribute.getKey(), data)
+                            } else {
+                                try element.removeAttr(attribute.getKey())
+                            }
+                        }
+                    }
+                }
+            }
+            let styles = try document.head()?.select("style").array().map { try $0.outerHtml() }.joined() ?? ""
+            return styles + (try document.body()?.html() ?? "")
+        } catch {
+            return plainTextHTML(html)
+        }
+    }
+
     static func isRemote(_ value: String) -> Bool {
         value.hasPrefix("http:") || value.hasPrefix("https:") || value.hasPrefix("//") || value.contains("http://") || value.contains("https://")
     }

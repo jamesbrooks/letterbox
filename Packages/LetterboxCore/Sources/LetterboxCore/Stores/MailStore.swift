@@ -93,6 +93,12 @@ public final class MailStore {
     @ObservationIgnored public var notifier: (@MainActor ([MailNotification]) -> Void)?
     /// A change Gmail refused, shown until dismissed.
     public var notice: String?
+    /// Messages in the outbox, oldest first: waiting out the undo window, sending, or failed.
+    public private(set) var outbox: [OutboxSummary] = []
+    /// The message whose Undo Send is on offer, until its window closes.
+    public private(set) var undoableSend: OutboxSummary?
+    /// An SMTP server that needs its password before queued mail can go.
+    public var passwordNeeded: (server: String, username: String)?
 
     public let services: MailServices?
     public var isConfigured: Bool { services != nil }
@@ -116,6 +122,9 @@ public final class MailStore {
     @ObservationIgnored private var notifiedIDs: Set<String> = []
     @ObservationIgnored private var pendingOpen: String?
     @ObservationIgnored private var networkAvailable: Bool?
+    @ObservationIgnored private var outboxObservation: Task<Void, Never>?
+    @ObservationIgnored private var undoTimer: Task<Void, Never>?
+    @ObservationIgnored private var contactsTimer: Task<Void, Never>?
 
     public init(services: MailServices?) {
         self.services = services
@@ -125,6 +134,14 @@ public final class MailStore {
         }
         Task { await services.actions.setHandler(handler) }
         observePending(services)
+        let outboxHandler: @Sendable (OutboxEvent) -> Void = { [weak self] event in
+            Task { @MainActor in self?.handle(event) }
+        }
+        Task {
+            await services.outbox.setHandler(outboxHandler)
+            try? await services.outbox.recover()
+        }
+        observeOutbox(services)
     }
 
     // MARK: Config and lifecycle
@@ -133,6 +150,7 @@ public final class MailStore {
         let accountsChanged = config.accounts.map(\.id) != self.config.accounts.map(\.id) || config.accounts.map(\.gmail) != self.config.accounts.map(\.gmail)
         let pollChanged = config.sync.pollMinutes != self.config.sync.pollMinutes
         self.config = config
+        services?.setConfig(config)
         services?.setBodyLimit(megabytes: config.sync.bodyCacheMB)
         if accountsChanged || accounts.isEmpty {
             accounts = config.accounts.map { account in
@@ -144,6 +162,7 @@ public final class MailStore {
             observeLabels()
             syncAll()
             drainActions()
+            startContactsRefresh()
         }
         for account in config.accounts {
             if let service = services?.existingService(for: account.id) {
@@ -291,6 +310,7 @@ public final class MailStore {
         if available && wasOffline {
             syncAll()
             drainActions()
+            if let services { Task { await services.outbox.drain() } }
         }
     }
 
@@ -456,6 +476,7 @@ public final class MailStore {
             update(accountID) { $0.status = .ready }
             requestSync(accountID)
             configurePush()
+            services.refreshContacts(config)
         } catch {
             Log.auth.error("Sign-in for \(accountID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             let wasSignedIn = services.hasRefreshToken(accountID)
@@ -574,6 +595,118 @@ public final class MailStore {
             var selection = ListSelection()
             selection.select(pendingOpen)
             listSelection = selection
+        }
+    }
+}
+
+// MARK: - Compose and outbox
+
+public struct OutboxSummary: Identifiable, Equatable, Sendable, FetchableRecord, Decodable {
+    public var id: Int64
+    public var accountID: String
+    public var subject: String
+    public var state: OutboxState
+    public var lastError: String?
+    public var waitingForPassword: Bool
+    public var accepted: Bool
+    public var notBefore: Date
+}
+
+extension MailStore {
+    /// The account a new message starts from: the one being viewed, else the first.
+    public var composeAccountID: String? {
+        switch selection {
+        case .account(let id, _), .label(let id, _): id
+        case .unified: listSelection.focus.flatMap { conversationsByIDLookup($0)?.accountID } ?? accounts.first?.id
+        }
+    }
+
+    private func conversationsByIDLookup(_ id: String) -> Conversation? { conversation(id: id) }
+
+    /// Called once a compose window has queued its message, to offer Undo Send.
+    public func sendQueued(_ id: Int64) {
+        guard let services else { return }
+        Task { [weak self] in
+            let summary = try? await services.cache.writer.read { db in
+                try OutboxSummary.fetchOne(db, sql: "SELECT id, accountID, subject, state, lastError, waitingForPassword, accepted, notBefore FROM outbox WHERE id = ?", arguments: [id])
+            }
+            guard let self, let summary else { return }
+            undoableSend = summary
+            undoTimer?.cancel()
+            let wait = max(summary.notBefore.timeIntervalSinceNow, 0)
+            undoTimer = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, self?.undoableSend?.id == id else { return }
+                self?.undoableSend = nil
+            }
+        }
+    }
+
+    /// Takes the message back if it hasn't gone; the draft comes back to reopen.
+    public func undoSend(_ id: Int64) async -> ComposeDraft? {
+        guard let services else { return nil }
+        undoableSend = nil
+        let draft = try? await services.outbox.undo(id)
+        if draft == nil { notice = "Too late to undo; the message has gone." }
+        return draft
+    }
+
+    public func retrySend(_ id: Int64) {
+        guard let services else { return }
+        Task { try? await services.outbox.retry(id) }
+    }
+
+    public func discardSend(_ id: Int64) async -> ComposeDraft? {
+        guard let services else { return nil }
+        return try? await services.outbox.discard(id)
+    }
+
+    public func smtpPasswordSaved() {
+        passwordNeeded = nil
+        guard let services else { return }
+        Task { await services.outbox.passwordChanged() }
+    }
+
+    func handle(_ event: OutboxEvent) {
+        switch event {
+        case .sent(let accountID, _):
+            requestSync(accountID)
+        case .failed(_, let subject, let reason):
+            notice = "Couldn't send “\(subject.isEmpty ? "(No Subject)" : subject)”. \(reason)"
+        case .needsPassword(let server, let username):
+            passwordNeeded = (server, username)
+        case .offline:
+            isOffline = true
+        }
+    }
+
+    func observeOutbox(_ services: MailServices) {
+        let observation = ValueObservation.tracking { db in
+            try OutboxSummary.fetchAll(db, sql: "SELECT id, accountID, subject, state, lastError, waitingForPassword, accepted, notBefore FROM outbox ORDER BY id")
+        }
+        outboxObservation = Task { [weak self] in
+            do {
+                for try await items in observation.values(in: services.cache.writer) {
+                    guard let self else { return }
+                    if items != self.outbox { self.outbox = items }
+                    if let pending = self.undoableSend, !items.contains(where: { $0.id == pending.id && $0.state == .queued }) { self.undoableSend = nil }
+                }
+            } catch {
+                Log.send.error("Outbox observation stopped: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    func startContactsRefresh() {
+        guard let services else { return }
+        contactsTimer?.cancel()
+        let config = config
+        contactsTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(services.isDemo ? 1 : 20))
+            while !Task.isCancelled, self != nil {
+                services.refreshContacts(config)
+                try? await Task.sleep(for: .seconds(ContactsService.refreshInterval))
+            }
         }
     }
 }

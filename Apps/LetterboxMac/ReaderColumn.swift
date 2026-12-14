@@ -16,11 +16,15 @@ struct ReaderColumn: View {
         VStack(spacing: 0) {
             PaneHeader(background: theme.color(.toolbar), leading: 10, trailing: 10) {
                 HStack(spacing: 2) {
-                    IconButton(systemImage: "square.and.pencil", label: "New Message")
+                    IconButton(systemImage: "square.and.pencil", label: "New Message (\(shortcut(.newMessage)))") { model?.compose(.new) }
+                        .disabled(mail?.isConfigured != true)
                     Color.clear.frame(width: 10)
-                    IconButton(systemImage: "arrowshape.turn.up.left", label: "Reply")
-                    IconButton(systemImage: "arrowshape.turn.up.left.2", label: "Reply All")
-                    IconButton(systemImage: "arrowshape.turn.up.right", label: "Forward")
+                    Group {
+                        IconButton(systemImage: "arrowshape.turn.up.left", label: "Reply (\(shortcut(.reply)))") { model?.compose(.reply) }
+                        IconButton(systemImage: "arrowshape.turn.up.left.2", label: "Reply All (\(shortcut(.replyAll)))") { model?.compose(.replyAll) }
+                        IconButton(systemImage: "arrowshape.turn.up.right", label: "Forward (\(shortcut(.forward)))") { model?.compose(.forward) }
+                    }
+                    .disabled(model?.replyTarget == nil)
                     Color.clear.frame(width: 10)
                     Group {
                         IconButton(systemImage: "archivebox", label: "Archive (\(shortcut(.archive)))") { model?.archive() }
@@ -50,6 +54,8 @@ struct ReaderColumn: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let mail, mail.listSelection.count > 1 {
                     SelectionBar(count: mail.listSelection.count, archiveShortcut: shortcut(.archive)) { model?.archive() }
+                } else if let shown = reader?.shown, shown.has("DRAFT") {
+                    DraftBar { model?.editDraft(shown) }
                 }
             }
         }
@@ -79,6 +85,33 @@ extension ReaderColumn {
 
     private func shortcut(_ action: ShortcutAction) -> String {
         (model?.shortcuts ?? Shortcuts())[action].description
+    }
+}
+
+private struct DraftBar: View {
+    @Environment(\.theme) private var theme
+    let edit: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("This message is a draft.")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.color(.secondaryText))
+            Spacer(minLength: 0)
+            Button(action: edit) {
+                Label("Edit", systemImage: "square.and.pencil")
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("Open this draft in a compose window")
+        }
+        .padding(.horizontal, 28)
+        .frame(height: 36)
+        .background(theme.color(.toolbar), ignoresSafeAreaEdges: [])
+        .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
     }
 }
 

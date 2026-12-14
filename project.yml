@@ -20,6 +20,9 @@ targets:
     platform: macOS
     sources:
       - Apps/LetterboxMac
+      - path: Resources/Composer
+        type: folder
+        buildPhase: resources
     configFiles:
       Debug: Config/Letterbox.xcconfig
       Release: Config/Letterbox.xcconfig
@@ -40,6 +43,7 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Letterbox
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        INFOPLIST_KEY_NSContactsUsageDescription: Letterbox suggests recipients from your contacts when apple_contacts is on in config.toml.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
         SWIFT_STRICT_CONCURRENCY: complete

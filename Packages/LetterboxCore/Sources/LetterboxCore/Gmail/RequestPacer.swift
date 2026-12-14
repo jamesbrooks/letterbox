@@ -21,7 +21,7 @@ public enum GmailQuota {
         case ("messages", 2) where resource[1] == "batchModify": return 50
         case ("messages", 2) where resource[1] == "send": return 100
         case ("messages", _): return 5
-        case ("drafts", _): return post ? 10 : 5
+        case ("drafts", _): return method == "PUT" ? 15 : method == "GET" ? 5 : 10
         default: return 5
         }
     }
