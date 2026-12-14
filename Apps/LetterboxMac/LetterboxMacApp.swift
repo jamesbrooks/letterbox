@@ -45,7 +45,7 @@ struct LetterboxMacApp: App {
             MailCommands(model: model, shortcuts: configStore.config.shortcuts, sidebarCollapsed: $sidebarCollapsed)
         }
         Settings {
-            SettingsView(model: model, config: configStore.config)
+            SettingsView(model: model, configStore: configStore)
         }
     }
 }
