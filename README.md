@@ -41,7 +41,8 @@ The `LETTERBOX_CONFIG_FOLDER` environment variable (Debug only) points the app a
 
 ```sh
 (cd Packages/LetterboxCore && swift test)                 # core unit tests, fakes only
-xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMac -derivedDataPath build/dd test   # unit and UI tests
+xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMac -derivedDataPath build/dd -jobs 4 test          # unit tests, a few seconds
+xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMacUITests -derivedDataPath build/dd -jobs 4 test   # UI tests, about a minute; quit any live Letterbox first
 ```
 
 ### Release

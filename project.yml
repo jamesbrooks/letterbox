@@ -72,4 +72,12 @@ schemes:
       targets:
         - package: LetterboxCore/LetterboxCoreTests
           parallelizable: true
+  LetterboxMacUITests:
+    build:
+      targets:
+        LetterboxMac: all
+        LetterboxMacUITests: [test]
+    test:
+      config: Debug
+      targets:
         - LetterboxMacUITests
