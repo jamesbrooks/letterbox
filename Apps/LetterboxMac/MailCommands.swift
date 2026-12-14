@@ -125,7 +125,7 @@ struct MailCommands: Commands {
             if let simulate = mail?.services?.simulateNewMail {
                 Divider()
                 Button("Simulate New Mail (Demo)") { simulate() }
-                    .keyboardShortcut("m", modifiers: [.control, .command])
+                    .keyboardShortcut("m", modifiers: [.control, .option, .command])
             }
         }
         CommandMenu("Message") {

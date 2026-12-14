@@ -35,7 +35,7 @@ struct ConfigParserTests {
         )])
         #expect(config.compose.undoSendSeconds == 5)
         #expect(config.reader.newestFirst == false)
-        #expect(config.shortcuts[.archive] == Shortcut(key: .character("a"), modifiers: [.shift, .command]))
+        #expect(config.shortcuts[.archive] == Shortcut(key: .character("a"), modifiers: [.control, .command]))
         #expect(config.shortcuts.problems.isEmpty)
     }
 

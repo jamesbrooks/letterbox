@@ -11,10 +11,10 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     case toggleSidebar = "toggle_sidebar"
     case filterUnread = "filter_unread"
 
-    /// Mail.app's shortcuts, except archive, which James chose as ⇧⌘A.
+    /// Mail.app's shortcuts.
     public var defaultShortcut: Shortcut {
         switch self {
-        case .archive: Shortcut(key: .character("a"), modifiers: [.shift, .command])
+        case .archive: Shortcut(key: .character("a"), modifiers: [.control, .command])
         case .delete: Shortcut(key: .delete, modifiers: [])
         case .flag: Shortcut(key: .character("l"), modifiers: [.shift, .command])
         case .toggleRead: Shortcut(key: .character("u"), modifiers: [.shift, .command])

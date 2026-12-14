@@ -86,7 +86,7 @@ final class ConfigStoreTests {
         store.reload()
         #expect(store.config.theme == "moss")
         #expect(store.config.shortcuts[.flag].description == "⌘J")
-        #expect(store.config.shortcuts[.archive].description == "⇧⌘A")
+        #expect(store.config.shortcuts[.archive].description == "⌃⌘A")
         #expect(store.error?.line == 3)
         #expect(store.error?.problem.contains("shortcuts.archive") == true)
     }

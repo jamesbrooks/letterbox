@@ -53,7 +53,7 @@ undo_send_seconds = 5
 newest_first = false        # conversations list their oldest message first, like Mail
 
 [shortcuts]
-archive = "shift+cmd+a"
+archive = "ctrl+cmd+a"
 
 [macos]
 # any top-level key can be overridden per platform, e.g.
