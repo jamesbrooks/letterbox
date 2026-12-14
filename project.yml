@@ -35,6 +35,7 @@ targets:
       base:
         PRODUCT_NAME: Letterbox
         PRODUCT_BUNDLE_IDENTIFIER: net.jamesbrooks.letterbox
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Letterbox
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
