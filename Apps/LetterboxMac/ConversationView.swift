@@ -23,20 +23,20 @@ struct ConversationView: View {
 
     private var stack: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                if reader.messages.count > 1 {
-                    Text("\(reader.messages.count) Messages")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(theme.color(.secondaryText))
-                        .id("header")
-                }
+            LazyVStack(alignment: .leading, spacing: isThread ? 10 : 16) {
+                Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .padding(.leading, MessageCard.singleInset)
+                    .id("header")
                 ForEach(reader.messages, id: \.messageID) { message in
                     MessageCard(
                         message: message,
                         reader: reader,
                         model: model,
+                        inThread: isThread,
                         isLive: live.contains(message.messageID),
-                        isFocused: reader.messages.count > 1 && reader.focusedID == message.messageID,
+                        isFocused: isThread && reader.focusedID == message.messageID,
                         showsActions: hovered == message.messageID || (hovered == nil && reader.focusedID == message.messageID)
                     )
                     .id(message.messageID)
@@ -49,7 +49,7 @@ struct ConversationView: View {
                 }
             }
             .scrollTargetLayout()
-            .padding(EdgeInsets(top: 18, leading: 22, bottom: 22, trailing: 22))
+            .padding(EdgeInsets(top: 18, leading: MessageCard.edge, bottom: 22, trailing: MessageCard.edge))
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollPosition($position)
@@ -71,6 +71,8 @@ struct ConversationView: View {
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
         .onChange(of: reader.conversation?.id) { _, _ in hovered = nil }
     }
+
+    private var isThread: Bool { reader.messages.count > 1 }
 
     /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
     private func keepPlace(old: [String: Double], new: [String: Double]) {
@@ -106,16 +108,23 @@ private struct MessageCard: View {
     let message: CachedMessage
     let reader: ReaderStore
     let model: AppModel?
+    /// As in Mail.app, only threads of two or more draw each message as a card; a lone message sits on the reader.
+    let inThread: Bool
     let isLive: Bool
     let isFocused: Bool
     let showsActions: Bool
     @State private var showsDetails = false
     static let estimatedHeight = 120.0
+    static let edge: CGFloat = 8
+    static let singleInset: CGFloat = 22
+    static let cardInset: CGFloat = 18
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails)
                 .onChange(of: showsDetails) { _, shown in if shown { reader.loadDetails(for: message) } }
+            divider
+                .padding(.top, 10)
             if message.has("DRAFT") {
                 DraftBar { model?.editDraft(message) }
                     .padding(.top, 12)
@@ -126,21 +135,34 @@ private struct MessageCard: View {
                     .padding(.top, 12)
             }
             content(body)
-                .padding(.top, 14)
+                .padding(.top, 12)
             if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
                 AttachmentStrip(attachments: attachments, message: message, reader: reader)
                     .padding(.top, 12)
             }
         }
-        .padding(16)
+        .padding(.horizontal, inThread ? Self.cardInset : Self.singleInset)
+        .padding(.vertical, inThread ? 16 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isFocused ? theme.color(.accent).opacity(0.7) : theme.color(.divider), lineWidth: isFocused ? 1.5 : 1))
-        .overlay(alignment: .topTrailing) {
-            if showsActions { actionBar.padding(.trailing, 16).offset(y: -15) }
+        .background {
+            if inThread { RoundedRectangle(cornerRadius: 12).fill(theme.color(.messageCard)) }
+        }
+        .overlay {
+            if isFocused { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.color(.accent).opacity(0.7), lineWidth: 1.5) }
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { reader.focus(message) })
         .onAppear { reader.requestBody(message) }
+    }
+
+    private var divider: some View {
+        theme.color(.divider)
+            .frame(height: 1)
+            .frame(maxWidth: .infinity)
+            .overlay {
+                if showsActions { actionBar }
+            }
+            .zIndex(1)
     }
 
     private var actionBar: some View {
@@ -152,9 +174,8 @@ private struct MessageCard: View {
         }
         .foregroundStyle(theme.color(.secondaryText))
         .padding(.horizontal, 4)
-        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.color(.divider)))
-        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+        .background(inThread ? theme.color(.messageCard) : theme.color(.reader), in: Capsule())
+        .overlay(Capsule().strokeBorder(theme.color(.divider)))
     }
 
     @ViewBuilder private func content(_ body: CardBody?) -> some View {
@@ -174,7 +195,8 @@ private struct MessageCard: View {
             .frame(height: height)
             .frame(maxWidth: .infinity)
             .background(styled ? theme.color(.emailBackground) : .clear)
-            .clipShape(RoundedRectangle(cornerRadius: styled ? 8 : 0))
+            .clipShape(RoundedRectangle(cornerRadius: styled && inThread ? 8 : 0))
+            .padding(.horizontal, styled && !inThread ? -Self.singleInset : 0)
         case .failed(let error):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Couldn't load this message").fontWeight(.semibold)

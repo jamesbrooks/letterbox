@@ -47,6 +47,7 @@ public struct Theme: Equatable, Sendable {
         case rowSelectionText = "row_selection_text"
         case rowSelectionSecondaryText = "row_selection_secondary_text"
         case emailBackground = "email_background"
+        case messageCard = "message_card"
         case threadCount = "thread_count"
     }
 
