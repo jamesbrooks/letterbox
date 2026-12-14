@@ -38,12 +38,14 @@ public struct BodyLoader: Sendable {
     let cache: MailCache
     let clients: @Sendable (String) -> GmailClient?
     let limitBytes: @Sendable () -> Int
+    let loadsRemoteImages: @Sendable () -> Bool
     var maxInlineImageBytes = 3_000_000
 
-    public init(cache: MailCache, clients: @escaping @Sendable (String) -> GmailClient?, limitBytes: @escaping @Sendable () -> Int) {
+    public init(cache: MailCache, clients: @escaping @Sendable (String) -> GmailClient?, limitBytes: @escaping @Sendable () -> Int, loadsRemoteImages: @escaping @Sendable () -> Bool = { false }) {
         self.cache = cache
         self.clients = clients
         self.limitBytes = limitBytes
+        self.loadsRemoteImages = loadsRemoteImages
     }
 
     /// The thread from the cache; a thread that isn't cached (an older search result, a label view) is fetched and cached first.
@@ -59,7 +61,7 @@ public struct BodyLoader: Sendable {
 
     @concurrent public func load(_ message: CachedMessage, palette: ReaderPalette) async throws -> LoadedBody {
         let body = try await cachedOrFetched(message)
-        let allowed = try cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))
+        let allowed = try loadsRemoteImages() || cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))
         let rendered = BodyRenderer.render(html: body.html, text: body.text, inlineImages: body.inlineImages, allowRemote: allowed, palette: palette)
         return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed)
     }

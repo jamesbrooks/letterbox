@@ -35,6 +35,7 @@ struct ConfigParserTests {
         )])
         #expect(config.compose.undoSendSeconds == 5)
         #expect(config.reader.newestFirst == false)
+        #expect(config.reader.loadRemoteImages)
         #expect(config.shortcuts[.archive] == Shortcut(key: .character("a"), modifiers: [.control, .command]))
         #expect(config.shortcuts.problems.isEmpty)
     }
@@ -81,6 +82,19 @@ struct ConfigParserTests {
         #expect(try ConfigParser.parse(text, platform: .macos).reader.newestFirst)
         #expect(try ConfigParser.parse(text, platform: .ios).reader.newestFirst == false)
         #expect(try ConfigParser.parse("[reader]\nnewest_first = true", platform: .ios).reader.newestFirst)
+    }
+
+    @Test func remoteImagesLoadByDefaultAndCanBeBlocked() throws {
+        #expect(try ConfigParser.parse("", platform: .macos).reader.loadRemoteImages)
+        let text = """
+        [reader]
+        load_remote_images = true
+
+        [ios.reader]
+        load_remote_images = false
+        """
+        #expect(try ConfigParser.parse(text, platform: .macos).reader.loadRemoteImages)
+        #expect(try ConfigParser.parse(text, platform: .ios).reader.loadRemoteImages == false)
     }
 
     @Test func syntaxErrorReportsFileAndLine() {

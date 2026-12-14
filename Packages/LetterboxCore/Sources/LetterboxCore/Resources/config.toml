@@ -51,6 +51,7 @@ undo_send_seconds = 5
 
 [reader]
 newest_first = false        # conversations list their oldest message first, like Mail
+load_remote_images = true   # false blocks remote images until allowed per message or sender
 
 [shortcuts]
 archive = "ctrl+cmd+a"

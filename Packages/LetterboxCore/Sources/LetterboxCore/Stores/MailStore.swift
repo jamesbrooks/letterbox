@@ -170,6 +170,7 @@ public final class MailStore {
         self.config = config
         services?.setConfig(config)
         services?.setBodyLimit(megabytes: config.sync.bodyCacheMB)
+        services?.setLoadsRemoteImages(config.reader.loadRemoteImages)
         if accountsChanged || accounts.isEmpty {
             accounts = config.accounts.map { account in
                 let previous = accounts.first { $0.id == account.id }

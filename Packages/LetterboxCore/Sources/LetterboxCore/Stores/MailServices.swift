@@ -36,6 +36,7 @@ public final class MailServices: Sendable {
     public let simulateNewMail: (@Sendable () -> Void)?
     private let state: Locked<[String: AccountService]>
     private let bodyLimit = Locked(200 * 1_048_576)
+    private let remoteImages = Locked(true)
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
@@ -114,8 +115,17 @@ public final class MailServices: Sendable {
         bodyLimit.withLock { $0 = max(megabytes, 1) * 1_048_576 }
     }
 
+    func setLoadsRemoteImages(_ loads: Bool) {
+        remoteImages.withLock { $0 = loads }
+    }
+
     public var bodyLoader: BodyLoader {
-        BodyLoader(cache: cache, clients: { [weak self] in self?.existingService(for: $0)?.client }, limitBytes: { [bodyLimit] in bodyLimit.withLock { $0 } })
+        BodyLoader(
+            cache: cache,
+            clients: { [weak self] in self?.existingService(for: $0)?.client },
+            limitBytes: { [bodyLimit] in bodyLimit.withLock { $0 } },
+            loadsRemoteImages: { [remoteImages] in remoteImages.withLock { $0 } }
+        )
     }
 
     func hasRefreshToken(_ accountID: String) -> Bool {

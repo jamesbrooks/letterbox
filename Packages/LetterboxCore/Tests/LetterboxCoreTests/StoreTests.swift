@@ -106,6 +106,19 @@ struct StoreTests {
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
+    @Test func remoteImagesLoadUnlessTheConfigBlocksThem() async throws {
+        server.add(FakeGmailServer.Message(id: "m4", subject: "Pixel", html: #"<p>Hi <img src="https://example.com/a.png"></p>"#, text: nil), to: "me@example.com")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        try await services.service(for: "personal", limit: 100).engine.sync()
+        let message = try #require(try services.cache.message("m4", accountID: "personal"))
+
+        #expect(try await services.bodyLoader.load(message, palette: .light).remoteAllowed)
+        services.setLoadsRemoteImages(false)
+        let blocked = try await services.bodyLoader.load(message, palette: .light)
+        #expect(!blocked.remoteAllowed)
+        #expect(blocked.rendered.blockedRemoteContent)
+    }
+
     @Test func readerShowsEveryMessageOfTheThread() async throws {
         server.add(FakeGmailServer.Message(id: "r1", threadID: "rt", labelIDs: ["INBOX"], subject: "Thread", date: .now.addingTimeInterval(-60)), to: "me@example.com")
         server.add(FakeGmailServer.Message(id: "r2", threadID: "rt", labelIDs: ["INBOX"], subject: "Re: Thread", date: .now), to: "me@example.com")

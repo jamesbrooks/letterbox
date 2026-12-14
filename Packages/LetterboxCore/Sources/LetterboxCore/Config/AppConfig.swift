@@ -69,5 +69,6 @@ public struct AppConfig: Equatable, Sendable {
 
     public struct Reader: Equatable, Sendable {
         public var newestFirst = false
+        public var loadRemoteImages = true
     }
 }

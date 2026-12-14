@@ -61,6 +61,7 @@ public enum ConfigParser {
         }
         if let reader = try root.table("reader") {
             config.reader.newestFirst = try reader.bool("newest_first") ?? config.reader.newestFirst
+            config.reader.loadRemoteImages = try reader.bool("load_remote_images") ?? config.reader.loadRemoteImages
         }
         if let shortcuts = try root.table("shortcuts") {
             config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
