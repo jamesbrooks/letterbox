@@ -123,7 +123,17 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         publisher(topic, Data(#"{"emailAddress":"\#(email)","historyId":\#(historyID)}"#.utf8))
     }
 
-    public init() {}
+    private let now: @Sendable () -> Date
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+
+    public init(now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+        self.now = now
+        self.sleep = sleep
+    }
+
+    public convenience init(clock: VirtualClock) {
+        self.init(now: clock.now, sleep: clock.sleep)
+    }
 
     public var requests: [URLRequest] { lock.withLock { log } }
 
@@ -371,12 +381,12 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         if refused {
             return respond(request.url!, 429, ["error": ["code": 429, "message": "Too many concurrent requests for user", "errors": [["reason": "rateLimitExceeded"]]]])
         }
-        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        if delay > 0 { try? await sleep(delay) }
         return try lock.withLock {
             if let email { inFlight[email, default: 1] -= 1 }
             if offline { throw URLError(.notConnectedToInternet) }
             let result = try handle(request)
-            if email != nil, (200 ..< 300).contains(result.1.statusCode) { completed.append((request.url!.path, Date())) }
+            if email != nil, (200 ..< 300).contains(result.1.statusCode) { completed.append((request.url!.path, now())) }
             return result
         }
     }
@@ -391,7 +401,7 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
                 return respond(url, 400, ["error": ["code": 400, "message": "topicName missing"]])
             }
             watches[email] = topic
-            let expiration = Int64(Date().addingTimeInterval(7 * 24 * 3600).timeIntervalSince1970 * 1000)
+            let expiration = Int64(now().addingTimeInterval(7 * 24 * 3600).timeIntervalSince1970 * 1000)
             return respond(url, 200, WatchResponse(historyId: String(accounts[email]!.historyID), expiration: String(expiration)))
         case ("threads", 3, "modify"), ("threads", 3, "trash"), ("threads", 3, "untrash"):
             let ids = threadMessageIDs(parts[1])
@@ -434,15 +444,15 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         guard let email = bearerEmail(request) else { return respond(url, 401, ["error": ["code": 401, "message": "No token"]]) }
         guard let account = accounts[email] else { return respond(url, 401, ["error": ["code": 401, "message": "Unknown account"]]) }
         if let quota {
-            let now = Date()
+            let time = now()
             let cost = GmailQuota.cost(method: request.httpMethod ?? "GET", path: url.path)
-            var window = (spent[email] ?? []).filter { now.timeIntervalSince($0.0) < 1 }
+            var window = (spent[email] ?? []).filter { time.timeIntervalSince($0.0) < 1 }
             if window.reduce(0, { $0 + $1.1 }) + cost > quota {
                 spent[email] = window
                 limitErrors += 1
                 return respond(url, 403, ["error": ["code": 403, "message": "User-rate limit exceeded", "errors": [["reason": "rateLimitExceeded"]]]])
             }
-            window.append((now, cost))
+            window.append((time, cost))
             spent[email] = window
         }
         let isUpload = url.path.hasPrefix("/upload/")

@@ -111,6 +111,7 @@ public actor RequestPacer {
     public var currentRate: Double { rate }
     public var currentMaxInFlight: Int { cap }
     public var pausedUntilDate: Date { pausedUntil }
+    var queuedCount: Int { waiters.count }
 
     /// Waits for a free slot and `units` of quota, then spends them.
     public func acquire(_ units: Double, priority: RequestPriority = .interactive) async throws -> Permit {

@@ -11,10 +11,10 @@ public final class AccountService: Sendable {
     public let client: GmailClient
     public let engine: SyncEngine
 
-    init(accountID: String, oauth: OAuthClient, tokenStore: any TokenStore, transport: any HTTPTransport, cache: MailCache, limit: Int, pacing: RequestPacer.Settings) {
+    init(accountID: String, oauth: OAuthClient, tokenStore: any TokenStore, transport: any HTTPTransport, cache: MailCache, limit: Int, pacing: RequestPacer.Settings, now: @escaping @Sendable () -> Date, sleep: @escaping @Sendable (TimeInterval) async throws -> Void) {
         self.accountID = accountID
         tokens = AccessTokenProvider(accountID: accountID, oauth: oauth, store: tokenStore)
-        client = GmailClient(transport: transport, tokens: tokens, pacer: RequestPacer(settings: pacing))
+        client = GmailClient(transport: transport, tokens: tokens, retry: RetryPolicy(sleep: sleep), pacer: RequestPacer(settings: pacing, now: now, sleep: sleep))
         engine = SyncEngine(accountID: accountID, client: client, cache: cache, limit: limit)
     }
 }
@@ -36,8 +36,13 @@ public final class MailServices: Sendable {
     public let simulateNewMail: (@Sendable () -> Void)?
     private let state: Locked<[String: AccountService]>
     private let bodyLimit = Locked(200 * 1_048_576)
+    private let now: @Sendable () -> Date
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
 
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil) {
+    /// `now` and `sleep` drive Gmail request pacing and retries; tests pass a virtual clock's.
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+        self.now = now
+        self.sleep = sleep
         self.simulateNewMail = simulateNewMail
         self.cache = cache
         self.transport = transport
@@ -95,7 +100,7 @@ public final class MailServices: Sendable {
         state.withLock { services in
             if let existing = services[accountID] { return existing }
             let pacing = isDemo ? RequestPacer.Settings(unitsPerSecond: 1_000_000, burst: 1_000_000, maxInFlight: 16) : RequestPacer.Settings()
-            let service = AccountService(accountID: accountID, oauth: oauth, tokenStore: tokenStore, transport: transport, cache: cache, limit: limit, pacing: pacing)
+            let service = AccountService(accountID: accountID, oauth: oauth, tokenStore: tokenStore, transport: transport, cache: cache, limit: limit, pacing: pacing, now: now, sleep: sleep)
             services[accountID] = service
             return service
         }

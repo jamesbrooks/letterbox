@@ -265,9 +265,18 @@ public final class MailStore {
     // MARK: Sync
 
     public func syncAll() {
-        for account in accounts where account.status != .signedOut && account.status != .needsSignIn && account.status != .signingIn {
-            requestSync(account.id)
-        }
+        for id in syncableAccountIDs { requestSync(id) }
+    }
+
+    /// Syncs every account and returns once all of them, and any follow-up runs, have finished.
+    func syncAllAndWait() async {
+        let schedulers = syncableAccountIDs.compactMap { scheduler(for: $0) }
+        for scheduler in schedulers { await scheduler.request() }
+        for scheduler in schedulers { await scheduler.waitUntilIdle() }
+    }
+
+    private var syncableAccountIDs: [String] {
+        accounts.filter { $0.status != .signedOut && $0.status != .needsSignIn && $0.status != .signingIn }.map(\.id)
     }
 
     private func requestSync(_ accountID: String) {

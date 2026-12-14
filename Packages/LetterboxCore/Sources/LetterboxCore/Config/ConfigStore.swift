@@ -10,11 +10,13 @@ public final class ConfigStore {
 
     public let folder: ConfigFolder
     private let platform: Platform
+    private let watchLatency: TimeInterval
     @ObservationIgnored private var watcher: FolderWatcher?
 
-    public init(folder: ConfigFolder = .iCloud, platform: Platform = .current) {
+    public init(folder: ConfigFolder = .iCloud, platform: Platform = .current, watchLatency: TimeInterval = 0.25) {
         self.folder = folder
         self.platform = platform
+        self.watchLatency = watchLatency
     }
 
     public func start() {
@@ -25,7 +27,7 @@ public final class ConfigStore {
             Log.config.error("Couldn't create the config folder: \(error.localizedDescription, privacy: .public)")
         }
         reload()
-        watcher = FolderWatcher(url: folder.root) { [weak self] in
+        watcher = FolderWatcher(url: folder.root, latency: watchLatency) { [weak self] in
             Task { @MainActor in self?.reload() }
         }
     }
