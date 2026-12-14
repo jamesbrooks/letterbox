@@ -48,7 +48,7 @@ struct IconButton: View {
 
 extension Theme {
     var readerPalette: ReaderPalette {
-        ReaderPalette(text: self[.text].css, secondaryText: self[.secondaryText].css, accent: self[.accent].css, card: self[.emailBackground].css, isDark: colorScheme == .dark)
+        ReaderPalette(text: self[.text].css, secondaryText: self[.secondaryText].css, accent: self[.accent].css, card: self[.emailBackground].css, background: self[.reader].css, isDark: colorScheme == .dark)
     }
 }
 

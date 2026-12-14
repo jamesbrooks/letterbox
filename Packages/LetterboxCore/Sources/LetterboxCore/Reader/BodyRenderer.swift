@@ -4,7 +4,7 @@ import SwiftSoup
 public struct RenderedBody: Sendable, Equatable {
     public var html: String
     public var blockedRemoteContent: Bool
-    /// True when the sender set colours or backgrounds, so the body keeps its own look on a light card.
+    /// True when the sender set backgrounds, so the body keeps its own look on a light card.
     public var isStyled: Bool = false
 }
 
@@ -14,17 +14,20 @@ public struct ReaderPalette: Sendable, Equatable {
     public var secondaryText: String
     public var accent: String
     public var card: String
+    /// The reader's own background, which unstyled mail sits on.
+    public var background: String
     public var isDark: Bool
 
-    public init(text: String, secondaryText: String, accent: String, card: String, isDark: Bool) {
+    public init(text: String, secondaryText: String, accent: String, card: String, background: String, isDark: Bool) {
         self.text = text
         self.secondaryText = secondaryText
         self.accent = accent
         self.card = card
+        self.background = background
         self.isDark = isDark
     }
 
-    public static let light = ReaderPalette(text: "#1d1d1f", secondaryText: "#6e6e73", accent: "#0a66d8", card: "#ffffff", isDark: false)
+    public static let light = ReaderPalette(text: "#1d1d1f", secondaryText: "#6e6e73", accent: "#0a66d8", card: "#ffffff", background: "#ffffff", isDark: false)
 }
 
 public enum BodyRenderer {
@@ -43,25 +46,68 @@ public enum BodyRenderer {
         return RenderedBody(html: wrap(plainTextHTML(text ?? ""), allowRemote: false, styled: false, palette: palette, extraHead: ""), blockedRemoteContent: false)
     }
 
-    static let colourDeclaration = #"(^|[;{\s])(background(-color|-image)?|color)\s*:"#
+    static let inlineTags: Set<String> = ["span", "mark", "a", "b", "strong", "i", "em", "u", "s", "font", "code", "kbd", "tt", "sub", "sup", "small", "abbr", "cite", "q", "ins", "del", "label"]
+    static var backgroundDeclaration: Regex<(Substring, Substring)> { #/(?i)(?:^|[;{\s])background(?:-color|-image)?\s*:\s*([^;}]+)/# }
 
-    /// Whether the sender set text colours or backgrounds anywhere; such mail would be unreadable on a dark reader.
-    static func setsOwnColours(_ document: Document) throws -> Bool {
-        if try !document.select("[bgcolor], [background], font[color], body[text], body[link]").isEmpty() { return true }
-        for element in try document.select("[style]").array() where try element.attr("style").range(of: colourDeclaration, options: [.regularExpression, .caseInsensitive]) != nil {
-            return true
+    /// Whether a style sets a visible background.
+    static func setsBackground(css: String) -> Bool {
+        css.matches(of: backgroundDeclaration).contains { match in
+            let value = match.output.1.trimmingCharacters(in: .whitespaces).lowercased()
+            return !["transparent", "none", "inherit", "initial", "unset", "none !important", "transparent !important"].contains(value)
+                && value.range(of: #"^rgba\([^)]*,\s*0(\.0+)?\s*\)"#, options: .regularExpression) == nil
         }
-        for style in try document.select("style").array() where try style.html().range(of: colourDeclaration, options: [.regularExpression, .caseInsensitive]) != nil {
-            return true
+    }
+
+    /// Whether the sender painted backgrounds on the page, tables, cells or wrappers; small inline highlights don't count.
+    static func needsCard(_ document: Document) throws -> Bool {
+        for element in try document.select("[bgcolor], [background]").array() where !inlineTags.contains(element.tagName().lowercased()) {
+            let value = try element.hasAttr("bgcolor") ? element.attr("bgcolor") : element.attr("background")
+            if !value.trimmingCharacters(in: .whitespaces).isEmpty, value.lowercased() != "transparent" { return true }
+        }
+        for element in try document.select("[style]").array() where !inlineTags.contains(element.tagName().lowercased()) {
+            if setsBackground(css: try element.attr("style")) { return true }
+        }
+        for style in try document.select("style").array() {
+            for rule in try style.html().matches(of: #/([^{}]*)\{([^{}]*)\}/#) where setsBackground(css: String(rule.output.2)) {
+                let selectors = rule.output.1.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                let inlineOnly = selectors.allSatisfy { selector in
+                    let last = selector.split(whereSeparator: { " >+~".contains($0) }).last.map(String.init) ?? ""
+                    let tag = last.prefix { $0.isLetter || $0.isNumber }
+                    return inlineTags.contains(String(tag))
+                }
+                if !inlineOnly { return true }
+            }
         }
         return false
+    }
+
+    /// Swaps sender text colours that would be hard to read on the reader background.
+    static func adaptColours(_ document: Document, palette: ReaderPalette) throws {
+        guard let adapter = ColourAdapter(palette: palette) else { return }
+        for element in try document.select("[style]").array() {
+            let style = try element.attr("style")
+            let adapted = adapter.adaptCSS(style)
+            if adapted != style { try element.attr("style", adapted) }
+        }
+        for element in try document.select("font[color]").array() {
+            if let colour = adapter.adapt(try element.attr("color")) { try element.attr("color", colour) }
+        }
+        if let body = document.body(), body.hasAttr("text"), let colour = adapter.adapt(try body.attr("text")) {
+            try body.attr("text", colour)
+        }
+        for style in try document.select("style").array() {
+            let css = try style.html()
+            let adapted = adapter.adaptCSS(css)
+            if adapted != css { try style.html(adapted) }
+        }
     }
 
     public static func sanitize(_ html: String, inlineImages: [String: String] = [:], allowRemote: Bool, palette: ReaderPalette = .light) -> RenderedBody {
         var blocked = false
         do {
             let document = try SwiftSoup.parse(html)
-            let styled = try setsOwnColours(document)
+            let styled = try needsCard(document)
+            if !styled { try adaptColours(document, palette: palette) }
             for tag in removedTags { try document.select(tag).remove() }
             var styles: [String] = []
             for style in try document.select("style").array() {

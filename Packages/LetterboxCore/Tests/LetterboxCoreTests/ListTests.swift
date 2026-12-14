@@ -152,7 +152,7 @@ struct SanitizerTests {
         #expect(!rendered.blockedRemoteContent)
     }
 
-    let dark = ReaderPalette(text: "rgba(230, 230, 230, 1.0)", secondaryText: "rgba(163, 163, 168, 1.0)", accent: "rgba(10, 132, 255, 1.0)", card: "rgba(255, 255, 255, 1.0)", isDark: true)
+    let dark = ReaderPalette(text: "rgba(230, 230, 230, 1.0)", secondaryText: "rgba(163, 163, 168, 1.0)", accent: "rgba(10, 132, 255, 1.0)", card: "rgba(255, 255, 255, 1.0)", background: "rgba(30, 30, 30, 1.0)", isDark: true)
 
     @Test func unstyledMailUsesTheThemeOnATransparentBackground() {
         for html in [
@@ -172,14 +172,15 @@ struct SanitizerTests {
         #expect(plain.html.contains("background:transparent"))
     }
 
-    @Test func mailWithItsOwnColoursKeepsItsLookOnTheCard() {
+    @Test func mailWithItsOwnBackgroundsKeepsItsLookOnTheCard() {
         for html in [
             ##"<table bgcolor="#f4f4f4"><tr><td>Newsletter</td></tr></table>"##,
             ##"<body style="background-color: #fafafa">Hi</body>"##,
-            ##"<div style="color:#333">Dark grey text</div>"##,
-            "<style>body { color: #222; } .x{padding:0}</style><p>Hi</p>",
+            ##"<body bgcolor="#ffffff"><p style="color:#000">Hi</p></body>"##,
+            "<style>body { background: #eee; } .x{padding:0}</style><p>Hi</p>",
+            "<style>.wrapper { background-color: #123456 }</style><div class=\"wrapper\">Hi</div>",
             #"<table><tr><td background="https://x.example/bg.png">Hi</td></tr></table>"#,
-            #"<font color="red">Alert</font>"#,
+            ##"<div style="background-image:url(data:image/png;base64,AA==)">Hi</div>"##,
         ] {
             let rendered = BodyRenderer.sanitize(html, allowRemote: false, palette: dark)
             #expect(rendered.isStyled, "\(html)")
@@ -187,5 +188,69 @@ struct SanitizerTests {
             #expect(rendered.html.contains(#"<meta name="color-scheme" content="light">"#))
             #expect(!rendered.html.contains("background:transparent"))
         }
+    }
+
+    @Test func appleMailReplyWithBlackSpansRendersDarkWithThemeText() {
+        let html = #"<html><body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Sounds good.<br><div><span style="color: rgb(0, 0, 0);">James</span><br><span style="caret-color: rgb(0, 0, 0); color: rgb(0, 0, 0);">Good Dog</span></div></body></html>"#
+        let rendered = BodyRenderer.sanitize(html, allowRemote: false, palette: dark)
+        #expect(!rendered.isStyled)
+        #expect(rendered.html.contains("background:transparent"))
+        #expect(!rendered.html.contains(#""color: rgb(0, 0, 0)"#))
+        #expect(!rendered.html.contains("; color: rgb(0, 0, 0)"))
+        #expect(rendered.html.contains(#""color: rgba(230, 230, 230, 1.0)"#))
+    }
+
+    @Test func outlookAndGmailRepliesWithBlackTextRenderDark() {
+        for html in [
+            ##"<style>p.MsoNormal, li.MsoNormal { margin:0cm; font-size:11.0pt; color:windowtext }</style><p class="MsoNormal"><span style="color:#000000">Thanks</span></p>"##,
+            ##"<div dir="ltr"><font color="#000000">Cheers</font><div style="color:#222222">Sig</div></div>"##,
+            #"<div style="color: black">Hi</div>"#,
+        ] {
+            let rendered = BodyRenderer.sanitize(html, allowRemote: false, palette: dark)
+            #expect(!rendered.isStyled, "\(html)")
+            #expect(!rendered.html.lowercased().contains("windowtext"), "\(html)")
+            #expect(!rendered.html.contains("#000000"), "\(html)")
+            #expect(!rendered.html.contains("#222222"), "\(html)")
+            #expect(!rendered.html.contains("color: black"), "\(html)")
+        }
+    }
+
+    @Test func midGreyTextBecomesSecondaryText() {
+        let rendered = BodyRenderer.sanitize(#"<p style="color:#666666">Sent from my phone</p>"#, allowRemote: false, palette: dark)
+        #expect(!rendered.isStyled)
+        #expect(rendered.html.contains("color:rgba(163, 163, 168, 1.0)"))
+    }
+
+    @Test func colouredTextStaysReadableOnTheDarkReader() {
+        let red = BodyRenderer.sanitize(#"<span style="color:#ff3b30">Urgent</span>"#, allowRemote: false, palette: dark)
+        #expect(!red.isStyled)
+        #expect(red.html.contains("color:#ff3b30"))
+        let darkRed = BodyRenderer.sanitize(##"<font color="#8b0000">Urgent</font>"##, allowRemote: false, palette: dark)
+        #expect(!darkRed.html.contains("8b0000"))
+        let adapter = ColourAdapter(palette: dark)!
+        let lightened = try! #require(adapter.adapt("#8b0000"))
+        let colour = try! #require(ColourAdapter.parse(lightened))
+        #expect(colour.contrast(with: adapter.background) >= ColourAdapter.minimumContrast)
+        #expect(colour.red > colour.green && colour.red > colour.blue)
+        #expect(adapter.adapt("#e6e6e6") == nil)
+        #expect(adapter.adapt("inherit") == nil)
+    }
+
+    @Test func inlineHighlightsDontForceTheCard() {
+        for html in [
+            "<p>Read <mark>this part</mark> first</p>",
+            #"<p>Read <span style="background-color: yellow; color: black">this part</span> first</p>"#,
+            "<style>mark, span.hl { background: #ff0 }</style><p><span class=\"hl\">x</span></p>",
+        ] {
+            let rendered = BodyRenderer.sanitize(html, allowRemote: false, palette: dark)
+            #expect(!rendered.isStyled, "\(html)")
+        }
+        let highlighted = BodyRenderer.sanitize(#"<span style="background-color: yellow; color: black">x</span>"#, allowRemote: false, palette: dark)
+        #expect(highlighted.html.contains("color: black"))
+    }
+
+    @Test func lightReaderKeepsDarkSenderColours() {
+        let rendered = BodyRenderer.sanitize(#"<span style="color: rgb(0, 0, 0)">Hi</span>"#, allowRemote: false, palette: .light)
+        #expect(rendered.html.contains("color: rgb(0, 0, 0)"))
     }
 }

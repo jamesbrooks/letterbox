@@ -104,6 +104,16 @@ public enum DemoMail {
                 FakeGmailServer.Attachment(filename: "receipt.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%demo receipt\n".utf8)),
             ])
             add("flight", labels: ["INBOX", "STARRED", "Label_3"], from: "Harbour Air <bookings@harbourair.example>", subject: "Your booking is confirmed", minutesAgo: 4 * day, text: "Perth to Melbourne, 19 December. Check in opens 24 hours before.\n\nBooking reference: QX7F2L\nManage your booking at https://harbourair.example/manage")
+            add("applereply", labels: ["INBOX"], from: "Alex Morgan <alex@example.org>", subject: "Re: Saturday", minutesAgo: 140, html: """
+            <html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Sounds good, see you at 9.<br id="lineBreakAtBeginningOfSignature"><div dir="ltr"><span style="color: rgb(0, 0, 0);">Alex Morgan</span><br><span style="caret-color: rgb(0, 0, 0); color: rgb(0, 0, 0);">Sent from my iPhone</span></div></body></html>
+            """)
+            add("outlook", labels: ["INBOX"], from: "Pat Ellis <pat@example.org>", subject: "Hall booking for the AGM", minutesAgo: 2 * day, html: """
+            <html><head><style>p.MsoNormal, li.MsoNormal, div.MsoNormal { margin:0cm; font-size:11.0pt; font-family:"Calibri",sans-serif; color:windowtext; } a:link { color:#0563C1; }</style></head>
+            <body lang="EN-AU" link="#0563C1" vlink="#954F72"><div class="WordSection1"><p class="MsoNormal"><span style="color:#000000">Hi James,</span></p>
+            <p class="MsoNormal">The hall is booked for <span style="color:red">Sunday 2pm</span>. <font color="#8b0000">Please bring the keys back by 5.</font></p>
+            <p class="MsoNormal">Agenda items: <mark>send yours by Thursday</mark>.</p>
+            <p class="MsoNormal"><span style="color:#7f7f7f">Pat Ellis | Secretary</span></p></div></body></html>
+            """)
             add("club", labels: ["INBOX"], from: "Chess Club Committee <committee@club.example>", subject: "Minutes from the November meeting", minutesAgo: 12 * day, text: "Attached are the minutes and the 2027 calendar draft.", attachments: [FakeGmailServer.Attachment(filename: "minutes.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%minutes\n".utf8))])
             let lines = ["Measured the bench again; it's 2.4 m, not 2.6.", "Tiles arrived but two boxes are the wrong grey.", "Can you check the quote from the plumber?",
                          "Sparky is booked for Tuesday morning.", "I think we keep the old window and just reseal it.", "Paint samples are on the fence, have a look tonight.",
