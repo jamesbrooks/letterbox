@@ -46,6 +46,7 @@ targets:
         INFOPLIST_KEY_NSContactsUsageDescription: Letterbox suggests recipients from your contacts when apple_contacts is on in config.toml.
         ENABLE_APP_SANDBOX: NO
         ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_ENTITLEMENTS: Apps/LetterboxMac/Letterbox.entitlements
         SWIFT_STRICT_CONCURRENCY: complete
 schemes:
   LetterboxMac:

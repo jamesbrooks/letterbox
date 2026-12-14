@@ -122,11 +122,13 @@ struct MailCommands: Commands {
             Button("Get New Mail") { mail?.syncAll() }
                 .keyboardShortcut(shortcut(.getNewMail))
                 .disabled(mail?.isConfigured != true)
+            #if DEBUG
             if let simulate = mail?.services?.simulateNewMail {
                 Divider()
                 Button("Simulate New Mail (Demo)") { simulate() }
                     .keyboardShortcut("m", modifiers: [.control, .option, .command])
             }
+            #endif
         }
         CommandMenu("Message") {
             Button("Send") { model?.composeWindows.send(from: NSApp.keyWindow) }
