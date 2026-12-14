@@ -63,7 +63,9 @@ public final class MailStore {
     public private(set) var accounts: [AccountState] = []
     public private(set) var sections: [ListSection] = []
     public private(set) var listCount = 0
-    public private(set) var listUnread = 0
+    /// Unread conversations in each account's Inbox: the one number the sidebar, list header and Dock badge show.
+    public private(set) var inboxUnread: [String: Int] = [:]
+    private var localListUnread = 0
     public private(set) var isOffline = false
     public private(set) var isLoadingList = false
     public private(set) var hasLoadedCache = false
@@ -71,6 +73,22 @@ public final class MailStore {
     public var selection: MailboxSelection = .unified(.inbox) {
         didSet { if selection != oldValue { selectionChanged() } }
     }
+    /// Selected rows in the list; the reader follows `focus`.
+    public var listSelection = ListSelection() {
+        didSet { if listSelection.focus != oldValue.focus { focusChanged() } }
+    }
+    /// Row ids in list order, across day groups.
+    public private(set) var rowIDs: [String] = []
+    public var unreadOnly = false {
+        didSet {
+            guard unreadOnly != oldValue else { return }
+            keepVisible = []
+            rebuildList()
+        }
+    }
+    public private(set) var pendingActionCount = 0
+    /// A change Gmail refused, shown until dismissed.
+    public var notice: String?
 
     public let services: MailServices?
     public var isConfigured: Bool { services != nil }
@@ -85,9 +103,19 @@ public final class MailStore {
     @ObservationIgnored private var schedulers: [String: SyncScheduler] = [:]
     @ObservationIgnored private var loggedFirstList = false
     @ObservationIgnored private var labelObservation: Task<Void, Never>?
+    @ObservationIgnored private var conversationsByID: [String: Conversation] = [:]
+    @ObservationIgnored private var keepVisible: Set<String> = []
+    @ObservationIgnored private var pendingObservation: Task<Void, Never>?
+    @ObservationIgnored private var unreadObservation: Task<Void, Never>?
 
     public init(services: MailServices?) {
         self.services = services
+        guard let services else { return }
+        let handler: @Sendable (ActionEvent) -> Void = { [weak self] event in
+            Task { @MainActor in self?.handle(event) }
+        }
+        Task { await services.actions.setHandler(handler) }
+        observePending(services)
     }
 
     // MARK: Config and lifecycle
@@ -106,6 +134,7 @@ public final class MailStore {
             startObserving()
             observeLabels()
             syncAll()
+            drainActions()
         }
         for account in config.accounts {
             if let service = services?.existingService(for: account.id) {
@@ -119,6 +148,7 @@ public final class MailStore {
         observation?.cancel()
         guard let services else { return }
         let ids = config.accounts.map(\.id)
+        observeUnread(services, ids: ids)
         let observation = ValueObservation
             .tracking { db in try MailCache.messagesRequest(ids).fetchAll(db) }
             .map { MailSnapshot(messages: $0) }
@@ -132,6 +162,23 @@ public final class MailStore {
                 }
             } catch {
                 Log.sync.error("Cache observation stopped: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+    }
+
+    private func observeUnread(_ services: MailServices, ids: [String]) {
+        unreadObservation?.cancel()
+        let observation = ValueObservation.tracking { db in
+            Dictionary(uniqueKeysWithValues: try ids.map { ($0, try MailCache.inboxUnread(db, accountID: $0)) })
+        }
+        unreadObservation = Task { [weak self] in
+            do {
+                for try await counts in observation.values(in: services.cache.writer) {
+                    guard let self else { return }
+                    if counts != self.inboxUnread { self.inboxUnread = counts }
+                }
+            } catch {
+                Log.sync.error("Unread count observation stopped: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
@@ -225,7 +272,145 @@ public final class MailStore {
     public func setNetworkAvailable(_ available: Bool) {
         let wasOffline = isOffline
         isOffline = !available
-        if available && wasOffline { syncAll() }
+        if available && wasOffline {
+            syncAll()
+            drainActions()
+        }
+    }
+
+    // MARK: Actions
+
+    public var selectedConversations: [Conversation] {
+        listSelection.ordered(in: rowIDs).compactMap { conversationsByID[$0] }
+    }
+
+    public var focusedConversation: Conversation? {
+        listSelection.focus.flatMap { conversationsByID[$0] }
+    }
+
+    public func conversation(id: String) -> Conversation? {
+        conversationsByID[id]
+    }
+
+    /// Flags the selection unless every conversation in it is already flagged, as Mail does.
+    public var selectionIsFlagged: Bool {
+        let selected = selectedConversations
+        return !selected.isEmpty && selected.allSatisfy(\.isFlagged)
+    }
+
+    public var selectionIsUnread: Bool {
+        selectedConversations.contains(where: \.isUnread)
+    }
+
+    /// Applies an action to the selected conversations (or `ids`); returns what undo needs.
+    @discardableResult
+    public func perform(_ action: MailAction, on ids: [String]? = nil) async -> ActionReceipt? {
+        guard let services else { return nil }
+        let conversations = (ids ?? listSelection.ordered(in: rowIDs)).compactMap { conversationsByID[$0] }
+        guard !conversations.isEmpty else { return nil }
+        let targets = conversations.map { conversation in
+            ActionTarget(conversation, messages: labelMessages.filter { $0.accountID == conversation.accountID && $0.threadID == conversation.threadID })
+        }
+        do {
+            let receipt = try await services.actions.enqueue(action, targets: targets)
+            if let receipt { applyInMemory(receipt.effects) }
+            return receipt
+        } catch {
+            Log.sync.error("Couldn't apply \(action.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            notice = "Couldn't \(action.name.lowercased()): \(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// Reverses a receipt and returns the receipt that redoes it.
+    public func undo(_ receipt: ActionReceipt) async -> ActionReceipt? {
+        guard let services else { return nil }
+        do {
+            let redo = try await services.actions.undo(receipt)
+            applyInMemory(redo.effects)
+            return redo
+        } catch {
+            Log.sync.error("Couldn't undo \(receipt.name, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    public func toggleFlag() async -> ActionReceipt? {
+        await perform(selectionIsFlagged ? .unflag : .flag)
+    }
+
+    public func toggleRead() async -> ActionReceipt? {
+        await perform(selectionIsUnread ? .markRead : .markUnread)
+    }
+
+    /// Where Move To can send a conversation of this account: Inbox and the account's own labels.
+    public func moveTargets(accountID: String) -> [GmailLabel] {
+        let labels = accounts.first { $0.id == accountID }?.labels ?? []
+        return LabelNames.sidebarLabels(labels).filter { $0.id == "INBOX" || $0.type == "user" }
+    }
+
+    /// The label a move takes conversations out of: Inbox or the label being viewed.
+    public var moveSource: String? {
+        switch selection {
+        case .unified(.inbox), .account(_, .inbox): "INBOX"
+        case .label(_, let label): label.id
+        default: nil
+        }
+    }
+
+    public func move(to label: GmailLabel, accountID: String) async -> ActionReceipt? {
+        let ids = selectedConversations.filter { $0.accountID == accountID }.map(\.id)
+        let source = moveSource == label.id ? nil : moveSource
+        return await perform(.move(to: label.id, from: source), on: ids)
+    }
+
+    private func focusChanged() {
+        guard let conversation = focusedConversation, conversation.isUnread else { return }
+        keepVisible.insert(conversation.id)
+        Task { await perform(.markRead, on: [conversation.id]) }
+    }
+
+    private func applyInMemory(_ effects: [String: [MessageChange]]) {
+        guard case .label(let accountID, _) = selection, let changes = effects[accountID], !changes.isEmpty else { return }
+        let byID = Dictionary(changes.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
+        labelMessages = labelMessages.map { message in
+            guard message.accountID == accountID, let change = byID[message.messageID] else { return message }
+            var message = message
+            message.labelIDs = change.applied(to: message.labelIDs)
+            return message
+        }
+        rebuildList()
+    }
+
+    private func handle(_ event: ActionEvent) {
+        switch event {
+        case .offline:
+            isOffline = true
+        case .sent(let accountID):
+            requestSync(accountID)
+        case .failed(let name, let reason, let accountID, let reverted):
+            notice = "Gmail didn't accept \(name.lowercased()), so it was undone. \(reason)"
+            applyInMemory([accountID: reverted])
+        }
+    }
+
+    private func drainActions() {
+        guard let services else { return }
+        Task { await services.actions.drain() }
+    }
+
+    private func observePending(_ services: MailServices) {
+        let observation = ValueObservation.tracking { db in try PendingAction.fetchCount(db) }
+        pendingObservation = Task { [weak self] in
+            do {
+                for try await count in observation.values(in: services.cache.writer) {
+                    guard let self else { return }
+                    if count != self.pendingActionCount { self.pendingActionCount = count }
+                }
+            } catch {
+                Log.sync.error("Pending action observation stopped: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     // MARK: Sign-in
@@ -284,7 +469,23 @@ public final class MailStore {
     }
 
     public func unreadCount(_ mailbox: Mailbox, accountID: String? = nil) -> Int {
-        snapshot.unreadCount(mailbox, accountID: accountID)
+        guard mailbox == .inbox else { return snapshot.unreadCount(mailbox, accountID: accountID) }
+        if let accountID { return inboxUnread[accountID] ?? 0 }
+        return inboxUnreadTotal
+    }
+
+    /// The unified Inbox's unread count, for the sidebar and (milestone 4) the Dock badge.
+    public var inboxUnreadTotal: Int {
+        inboxUnread.values.reduce(0, +)
+    }
+
+    /// The header's unread figure: the Inbox count for Inbox views, otherwise the list's own.
+    public var listUnread: Int {
+        switch selection {
+        case .unified(.inbox): inboxUnreadTotal
+        case .account(let id, .inbox): inboxUnread[id] ?? 0
+        default: localListUnread
+        }
     }
 
     public func count(_ mailbox: Mailbox, accountID: String? = nil) -> Int {
@@ -294,6 +495,8 @@ public final class MailStore {
     private func selectionChanged() {
         labelTask?.cancel()
         labelMessages = []
+        listSelection.clear()
+        keepVisible = []
         if case .label(let accountID, let label) = selection, let services {
             sections = []
             isLoadingList = true
@@ -318,9 +521,10 @@ public final class MailStore {
         case .account(let id, let mailbox): conversations = snapshot.conversations(mailbox, accountID: id)
         case .label(_, let label): conversations = Conversation.build(from: labelMessages, labelID: label.id)
         }
+        let shown = unreadOnly ? conversations.filter { $0.isUnread || keepVisible.contains($0.id) || listSelection.contains($0.id) } : conversations
         grouping.now = .now
         let label = grouping.timeLabeler()
-        let newSections = grouping.sections(conversations, date: \.date).map { section in
+        let newSections = grouping.sections(shown, date: \.date).map { section in
             ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group) })
         }
         if newSections != sections { sections = newSections }
@@ -328,8 +532,17 @@ public final class MailStore {
             loggedFirstList = true
             Log.ui.info("First list shown with \(conversations.count) conversations")
         }
-        listCount = conversations.count
-        listUnread = conversations.reduce(0) { $0 + ($1.isUnread ? 1 : 0) }
+        listCount = shown.count
+        localListUnread = shown.reduce(0) { $0 + ($1.isUnread ? 1 : 0) }
+        let oldIDs = rowIDs
+        let newIDs = newSections.flatMap { $0.rows.map(\.id) }
+        conversationsByID = Dictionary(shown.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        if newIDs != oldIDs {
+            rowIDs = newIDs
+            var selection = listSelection
+            selection.reconcile(old: oldIDs, new: newIDs)
+            if selection != listSelection { listSelection = selection }
+        }
     }
 }
 

@@ -100,6 +100,12 @@ public struct ThreadList: Codable, Sendable, Equatable {
     public var nextPageToken: String?
 }
 
+public struct LabelCounts: Codable, Sendable, Equatable {
+    public var id: String
+    public var threadsUnread: Int?
+    public var threadsTotal: Int?
+}
+
 public struct LabelList: Codable, Sendable {
     public var labels: [GmailLabel]?
 }

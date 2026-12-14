@@ -22,35 +22,34 @@ struct LetterboxMacApp: App {
                     configStore.start()
                     let model = AppModel.make(config: configStore.config)
                     model.reader.palette = configStore.theme.readerPalette
+                    model.shortcuts = configStore.config.shortcuts
                     self.model = model
                 }
-                .onChange(of: configStore.config) { _, config in model?.mail.apply(config) }
+                .onChange(of: configStore.config) { _, config in
+                    model?.mail.apply(config)
+                    model?.shortcuts = config.shortcuts
+                }
                 .onChange(of: configStore.theme) { _, theme in model?.reader.palette = theme.readerPalette }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
         .commands {
-            CommandGroup(replacing: .sidebar) {
-                Button(sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar") {
-                    withAnimation(.easeInOut(duration: 0.2)) { sidebarCollapsed.toggle() }
-                }
-                .keyboardShortcut("s", modifiers: [.control, .command])
-            }
-            CommandMenu("Mailbox") {
-                Button("Get New Mail") { model?.mail.syncAll() }
-                    .keyboardShortcut("n", modifiers: [.shift, .command])
-                    .disabled(model?.mail.isConfigured != true)
-            }
+            MailCommands(model: model, shortcuts: configStore.config.shortcuts, sidebarCollapsed: $sidebarCollapsed)
         }
     }
 }
 
 @MainActor
+@Observable
 final class AppModel {
     let mail: MailStore
     let reader: ReaderStore
-    private var observers: [NSObjectProtocol] = []
-    private let pathMonitor = NWPathMonitor()
+    var isSearchFocused = false
+    var shortcuts = Shortcuts()
+    /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
+    var searchRequests = 0
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
 
     private init(services: MailServices?) {
         mail = MailStore(services: services)

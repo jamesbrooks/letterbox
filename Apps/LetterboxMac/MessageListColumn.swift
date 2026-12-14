@@ -3,10 +3,11 @@ import SwiftUI
 
 struct MessageListColumn: View {
     @Environment(\.theme) private var theme
-    let mail: MailStore?
-    @Binding var selectedID: Conversation.ID?
+    let model: AppModel?
     let sidebarCollapsed: Bool
     let toggleSidebar: () -> Void
+
+    private var mail: MailStore? { model?.mail }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,7 +28,7 @@ struct MessageListColumn: View {
                 }
                 Spacer(minLength: 10)
                 if mail?.isOffline == true {
-                    Text("Offline")
+                    Text(offlineText)
                         .font(.system(size: 11, weight: .semibold))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2)
@@ -36,8 +37,15 @@ struct MessageListColumn: View {
                         .help("Letterbox can't reach Google. Changes will sync when you're back online.")
                         .padding(.trailing, 6)
                 }
-                IconButton(systemImage: "line.3.horizontal.decrease", label: "Filter")
-                    .foregroundStyle(theme.color(.secondaryText))
+                let filtering = mail?.unreadOnly == true
+                IconButton(systemImage: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle", label: filtering ? "Show All Messages" : "Show Only Unread Messages") {
+                    mail?.unreadOnly.toggle()
+                }
+                .foregroundStyle(filtering ? theme.color(.accent) : theme.color(.secondaryText))
+            }
+
+            if let mail, let notice = mail.notice {
+                NoticeBanner(text: notice) { mail.notice = nil }
             }
 
             if let mail {
@@ -50,6 +58,11 @@ struct MessageListColumn: View {
         .background(theme.color(.list))
     }
 
+    private var offlineText: String {
+        let pending = mail?.pendingActionCount ?? 0
+        return pending > 0 ? "Offline · \(pending) waiting" : "Offline"
+    }
+
     private var countLine: String {
         guard let mail else { return " " }
         return "\(mail.listCount) \(mail.listCount == 1 ? "message" : "messages"), \(mail.listUnread) unread"
@@ -60,8 +73,10 @@ struct MessageListColumn: View {
             if !mail.isConfigured {
                 EmptyState(title: "Not Connected to Google", detail: "Letterbox needs a Google OAuth client ID. Follow docs/setup/google-cloud.md, put the ID in Config/Local.xcconfig and rebuild.")
             } else if !mail.sections.isEmpty {
-                MessageTable(sections: mail.sections, selectedID: $selectedID)
-                    .id(mail.selection)
+                if let model {
+                    MessageTable(sections: mail.sections, selection: mail.listSelection, mail: mail, model: model)
+                        .id(mail.selection)
+                }
             } else if mail.isLoadingList || (mail.accounts.contains { $0.isSyncing } && mail.listCount == 0) {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if mail.accounts.allSatisfy({ $0.status == .signedOut }) {
@@ -72,6 +87,28 @@ struct MessageListColumn: View {
         } else {
             Color.clear
         }
+    }
+}
+
+private struct NoticeBanner: View {
+    @Environment(\.theme) private var theme
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(Metrics.flag)
+            Text(text)
+                .font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            IconButton(systemImage: "xmark", label: "Dismiss", action: dismiss)
+                .foregroundStyle(theme.color(.secondaryText))
+        }
+        .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 2))
+        .background(Metrics.flag.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        .padding(EdgeInsets(top: 8, leading: 10, bottom: 4, trailing: 10))
     }
 }
 

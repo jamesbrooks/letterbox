@@ -28,6 +28,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var message: CachedMessage
     public var count: Int
     public var isUnread: Bool
+    public var isFlagged = false
     public var sender: String
 
     public var id: String { "\(accountID)/\(threadID)" }
@@ -37,7 +38,9 @@ public struct Conversation: Identifiable, Hashable, Sendable {
 
     /// One row per thread that has `labelID`, showing its newest message with that label.
     public static func build(from messages: [CachedMessage], labelID: String, accountIDs: Set<String>? = nil) -> [Conversation] {
-        let scoped = accountIDs.map { ids in messages.filter { ids.contains($0.accountID) } } ?? messages
+        let hidden = ["TRASH", "SPAM"].filter { $0 != labelID }
+        let scoped = (accountIDs.map { ids in messages.filter { ids.contains($0.accountID) } } ?? messages)
+            .filter { message in !hidden.contains(where: message.labelIDs.contains) }
         let threads = Dictionary(grouping: scoped) { ThreadKey(accountID: $0.accountID, threadID: $0.threadID) }
         let showRecipients = labelID == "SENT" || labelID == "DRAFT"
         return threads.compactMap { key, messages -> Conversation? in
@@ -56,6 +59,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 message: newest,
                 count: max(counted.count, 1),
                 isUnread: messages.contains { $0.isUnread },
+                isFlagged: messages.contains { $0.has("STARRED") },
                 sender: sender
             )
         }

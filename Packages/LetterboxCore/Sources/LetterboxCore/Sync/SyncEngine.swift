@@ -39,16 +39,28 @@ public actor SyncEngine {
 
     @discardableResult
     public func sync() async throws -> SyncOutcome {
-        guard let historyID = try cache.historyID(for: accountID) else { return try await refreshWindow() }
-        let outcome: SyncOutcome
-        do {
-            outcome = try await syncHistory(from: historyID)
-        } catch GmailError.notFound {
-            Log.sync.info("History for \(self.accountID, privacy: .public) expired; refreshing the recent window")
-            return try await refreshWindow()
+        try await refreshUnreadCount()
+        var outcome: SyncOutcome
+        if let historyID = try cache.historyID(for: accountID) {
+            do {
+                outcome = try await syncHistory(from: historyID)
+            } catch GmailError.notFound {
+                Log.sync.info("History for \(self.accountID, privacy: .public) expired; refreshing the recent window")
+                outcome = try await refreshWindow()
+            }
+            if try !cache.isWindowComplete(for: accountID) { outcome = try await refreshWindow() }
+        } else {
+            outcome = try await refreshWindow()
         }
-        guard try cache.isWindowComplete(for: accountID) else { return try await refreshWindow() }
+        try await refreshUnreadCount()
         return outcome
+    }
+
+    /// Takes Gmail's Inbox `threadsUnread` as the truth; fetched before and after so sent actions stop counting twice and new mail counts at once.
+    public func refreshUnreadCount() async throws {
+        let start = Date.now
+        let counts = try await client.labelCounts(id: "INBOX")
+        try cache.setInboxUnread(counts.threadsUnread ?? 0, for: accountID, fetchedAfter: start)
     }
 
     /// Fetches the newest window of threads without wiping what's cached; used on first run and when history has expired.

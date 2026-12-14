@@ -79,6 +79,18 @@ final class ConfigStoreTests {
         #expect(store.theme.name == "moss")
     }
 
+    @Test func badShortcutShowsTheBannerButKeepsTheRestOfTheConfig() throws {
+        try folder.createMissingFiles()
+        try write("theme = \"moss\"\n[shortcuts]\narchive = \"hyper+a\"\nflag = \"cmd+j\"\n", to: folder.configFile)
+        let store = ConfigStore(folder: folder, platform: .macos)
+        store.reload()
+        #expect(store.config.theme == "moss")
+        #expect(store.config.shortcuts[.flag].description == "⌘J")
+        #expect(store.config.shortcuts[.archive].description == "⇧⌘A")
+        #expect(store.error?.line == 3)
+        #expect(store.error?.problem.contains("shortcuts.archive") == true)
+    }
+
     @Test func invalidThemeKeepsLastGoodTheme() throws {
         try folder.createMissingFiles()
         try write("theme = \"plum\"\n", to: folder.configFile)

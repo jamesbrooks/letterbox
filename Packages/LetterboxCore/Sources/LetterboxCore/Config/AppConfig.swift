@@ -18,7 +18,7 @@ public struct AppConfig: Equatable, Sendable {
     public var accounts: [Account] = []
     public var smtp: [String: SMTPServer] = [:]
     public var compose = Compose()
-    public var shortcuts: [String: String] = [:]
+    public var shortcuts = Shortcuts()
 
     public init() {}
 

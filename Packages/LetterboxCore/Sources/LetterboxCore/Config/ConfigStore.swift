@@ -47,6 +47,7 @@ public final class ConfigStore {
         } catch {
             problem = problem ?? error
         }
+        problem = problem ?? config.shortcuts.problems.first
         if problem != self.error { self.error = problem }
         if let problem {
             Log.config.error("Config problem: \(problem.description, privacy: .public)")

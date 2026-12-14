@@ -31,6 +31,12 @@ public enum MessageFormat: Sendable {
     }
 }
 
+struct ModifyRequest: Codable {
+    var ids: [String]?
+    var addLabelIds: [String]
+    var removeLabelIds: [String]
+}
+
 public struct GmailClient: Sendable {
     public static let baseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
     public static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID"]
@@ -54,6 +60,11 @@ public struct GmailClient: Sendable {
     public func labels() async throws -> [GmailLabel] {
         let list: LabelList = try await get("labels")
         return list.labels ?? []
+    }
+
+    /// One label with its counts; `threadsUnread` for INBOX is the unread count Letterbox shows.
+    public func labelCounts(id: String) async throws -> LabelCounts {
+        try await get("labels/\(id)")
     }
 
     public func messages(labelIDs: [String] = [], query: String? = nil, pageToken: String? = nil, maxResults: Int = 100) async throws -> MessageList {
@@ -82,6 +93,36 @@ public struct GmailClient: Sendable {
         let attachment: GmailAttachment = try await get("messages/\(messageID)/attachments/\(attachmentID)")
         guard let data = Data(base64URLEncoded: attachment.data) else { throw GmailError.decoding("attachment data") }
         return data
+    }
+
+    public func modifyThread(id: String, adding: [String], removing: [String]) async throws {
+        _ = try await send(post("threads/\(id)/modify", ModifyRequest(ids: nil, addLabelIds: adding, removeLabelIds: removing)))
+    }
+
+    public func trashThread(id: String) async throws {
+        _ = try await send(post("threads/\(id)/trash", nil as ModifyRequest?))
+    }
+
+    public func untrashThread(id: String) async throws {
+        _ = try await send(post("threads/\(id)/untrash", nil as ModifyRequest?))
+    }
+
+    /// Changes labels on up to 1,000 messages per request.
+    public func batchModify(messageIDs: [String], adding: [String], removing: [String]) async throws {
+        for start in stride(from: 0, to: messageIDs.count, by: 1000) {
+            let ids = Array(messageIDs[start ..< min(start + 1000, messageIDs.count)])
+            _ = try await send(post("messages/batchModify", ModifyRequest(ids: ids, addLabelIds: adding, removeLabelIds: removing)))
+        }
+    }
+
+    private func post<Body: Encodable>(_ path: String, _ body: Body?) -> URLRequest {
+        var request = request(path, [])
+        request.httpMethod = "POST"
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONEncoder().encode(body)
+        }
+        return request
     }
 
     private func listQuery(labelIDs: [String], query: String?, pageToken: String?, maxResults: Int) -> [URLQueryItem] {

@@ -11,10 +11,10 @@ public final class AccountService: Sendable {
     public let client: GmailClient
     public let engine: SyncEngine
 
-    init(accountID: String, oauth: OAuthClient, tokenStore: any TokenStore, transport: any HTTPTransport, cache: MailCache, limit: Int) {
+    init(accountID: String, oauth: OAuthClient, tokenStore: any TokenStore, transport: any HTTPTransport, cache: MailCache, limit: Int, pacing: RequestPacer.Settings) {
         self.accountID = accountID
         tokens = AccessTokenProvider(accountID: accountID, oauth: oauth, store: tokenStore)
-        client = GmailClient(transport: transport, tokens: tokens)
+        client = GmailClient(transport: transport, tokens: tokens, pacer: RequestPacer(settings: pacing))
         engine = SyncEngine(accountID: accountID, client: client, cache: cache, limit: limit)
     }
 }
@@ -26,7 +26,8 @@ public final class MailServices: Sendable {
     public let tokenStore: any TokenStore
     public let oauth: OAuthClient
     public let isDemo: Bool
-    private let state = Locked<[String: AccountService]>([:])
+    public let actions: ActionQueue
+    private let state: Locked<[String: AccountService]>
     private let bodyLimit = Locked(200 * 1_048_576)
 
     public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, isDemo: Bool = false) {
@@ -35,6 +36,9 @@ public final class MailServices: Sendable {
         self.tokenStore = tokenStore
         self.oauth = OAuthClient(configuration: oauth, transport: transport)
         self.isDemo = isDemo
+        let state = Locked<[String: AccountService]>([:])
+        self.state = state
+        actions = ActionQueue(cache: cache, clients: { id in state.withLock { $0[id]?.client } })
     }
 
     public static func live(clientID: String?) -> MailServices? {
@@ -51,7 +55,8 @@ public final class MailServices: Sendable {
     func service(for accountID: String, limit: Int) -> AccountService {
         state.withLock { services in
             if let existing = services[accountID] { return existing }
-            let service = AccountService(accountID: accountID, oauth: oauth, tokenStore: tokenStore, transport: transport, cache: cache, limit: limit)
+            let pacing = isDemo ? RequestPacer.Settings(unitsPerSecond: 1_000_000, burst: 1_000_000) : RequestPacer.Settings()
+            let service = AccountService(accountID: accountID, oauth: oauth, tokenStore: tokenStore, transport: transport, cache: cache, limit: limit, pacing: pacing)
             services[accountID] = service
             return service
         }

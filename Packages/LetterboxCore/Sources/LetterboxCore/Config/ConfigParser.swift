@@ -55,7 +55,9 @@ public enum ConfigParser {
         if let compose = try root.table("compose") {
             config.compose.undoSendSeconds = try compose.int("undo_send_seconds") ?? config.compose.undoSendSeconds
         }
-        config.shortcuts = try root.stringTable("shortcuts") ?? [:]
+        if let shortcuts = try root.table("shortcuts") {
+            config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
+        }
         return config
     }
 

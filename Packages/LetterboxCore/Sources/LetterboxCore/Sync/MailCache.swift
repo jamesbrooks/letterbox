@@ -98,6 +98,7 @@ struct SyncStateRecord: Codable, FetchableRecord, PersistableRecord {
     var historyID: String?
     var lastSync: Date?
     var windowComplete = false
+    var inboxUnread: Int?
 }
 
 public final class MailCache: Sendable {
@@ -114,7 +115,9 @@ public final class MailCache: Sendable {
 
     public static func onDisk(at url: URL) throws -> MailCache {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        return try MailCache(writer: DatabasePool(path: url.path))
+        var configuration = Configuration()
+        configuration.busyMode = .timeout(5)
+        return try MailCache(writer: DatabasePool(path: url.path, configuration: configuration))
     }
 
     public static var defaultURL: URL {
@@ -186,6 +189,23 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v2-sync-progress") { db in
             try db.alter(table: "syncState") { t in t.add(column: "windowComplete", .boolean).notNull().defaults(to: false) }
         }
+        migrator.registerMigration("v3-actions") { db in
+            try db.create(table: "pendingAction") { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("accountID", .text).notNull()
+                t.column("operation", .text).notNull()
+                t.column("threadIDs", .jsonText).notNull()
+                t.column("messageIDs", .jsonText).notNull()
+                t.column("addLabels", .jsonText).notNull()
+                t.column("removeLabels", .jsonText).notNull()
+                t.column("changes", .jsonText).notNull()
+                t.column("name", .text).notNull()
+                t.column("attempts", .integer).notNull()
+                t.column("notBefore", .datetime).notNull()
+                t.column("sentAt", .datetime)
+            }
+            try db.alter(table: "syncState") { t in t.add(column: "inboxUnread", .integer) }
+        }
         return migrator
     }
 
@@ -256,18 +276,20 @@ public final class MailCache: Sendable {
 
     public func deleteThreads(notIn keep: Set<String>, for accountID: String) throws {
         try writer.write { db in
+            let keep = keep.union(try Self.pendingThreadIDs(db, accountID: accountID))
             try CachedMessage.filter(Column("accountID") == accountID && !keep.contains(Column("threadID"))).deleteAll(db)
             try ThreadRecord.filter(Column("accountID") == accountID && !keep.contains(Column("threadID"))).deleteAll(db)
         }
     }
 
     public func replaceThread(_ thread: GmailThread, for accountID: String) throws {
-        try writer.write { db in try Self.replaceThread(thread, accountID: accountID, db: db) }
+        try replaceThreads([thread], for: accountID)
     }
 
     public func replaceThreads(_ threads: [GmailThread], for accountID: String) throws {
         try writer.write { db in
             for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+            try Self.overlayPending(db, accountID: accountID)
         }
     }
 
@@ -299,6 +321,7 @@ public final class MailCache: Sendable {
             for label in adding where !labels.contains(label) { labels.append(label) }
             message.labelIDs = labels
             try message.update(db)
+            try Self.overlayPending(db, accountID: accountID, messageIDs: [messageID])
             return true
         }
     }
@@ -336,7 +359,7 @@ public final class MailCache: Sendable {
                 .filter { _, messages in messages.contains { $0.labelIDs.contains(where: SyncEngine.windowLabels.contains) } }
                 .map { (thread: $0.key, latest: $0.value.map(\.date).max()!, count: $0.value.count) }
                 .sorted { $0.latest > $1.latest }
-            var keep = Set<String>()
+            var keep = try Self.pendingThreadIDs(db, accountID: accountID)
             var total = 0
             for entry in ranked where total < limit {
                 keep.insert(entry.thread)

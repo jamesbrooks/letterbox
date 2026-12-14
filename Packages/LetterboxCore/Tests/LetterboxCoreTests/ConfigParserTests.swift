@@ -34,7 +34,8 @@ struct ConfigParserTests {
             host: "smtp.mailhost.example", port: 465, security: "tls", username: "me@mailhost.example"
         )])
         #expect(config.compose.undoSendSeconds == 5)
-        #expect(config.shortcuts == ["archive": "shift+cmd+a"])
+        #expect(config.shortcuts[.archive] == Shortcut(key: .character("a"), modifiers: [.shift, .command]))
+        #expect(config.shortcuts.problems.isEmpty)
     }
 
     @Test func emptyFileGivesDefaults() throws {

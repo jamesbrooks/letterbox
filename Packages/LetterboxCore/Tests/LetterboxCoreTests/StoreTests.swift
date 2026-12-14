@@ -61,7 +61,7 @@ struct StoreTests {
         #expect(store.unreadCount(.inbox) == 1)
 
         store.selection = .unified(.sent)
-        #expect(store.listCount == 1)
+        #expect(await waitUntil { store.listCount == 1 })
         #expect(store.sections.first?.rows.first?.conversation.sender == "To: me@example.com")
     }
 

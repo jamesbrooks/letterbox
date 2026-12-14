@@ -6,7 +6,11 @@ struct ReaderColumn: View {
     @Environment(\.theme) private var theme
     @Environment(ConfigStore.self) private var configStore
     @State private var search = ""
-    let reader: ReaderStore?
+    @FocusState private var searchFocused: Bool
+    let model: AppModel?
+
+    private var reader: ReaderStore? { model?.reader }
+    private var mail: MailStore? { model?.mail }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,10 +22,13 @@ struct ReaderColumn: View {
                     IconButton(systemImage: "arrowshape.turn.up.left.2", label: "Reply All")
                     IconButton(systemImage: "arrowshape.turn.up.right", label: "Forward")
                     Color.clear.frame(width: 10)
-                    IconButton(systemImage: "archivebox", label: "Archive (⇧⌘A)")
-                    IconButton(systemImage: "trash", label: "Delete")
-                    IconButton(systemImage: "flag", label: "Flag")
-                        .foregroundStyle(Metrics.flag)
+                    Group {
+                        IconButton(systemImage: "archivebox", label: "Archive (\(shortcut(.archive)))") { model?.archive() }
+                        IconButton(systemImage: "trash", label: "Delete (\(shortcut(.delete)))") { model?.delete() }
+                        IconButton(systemImage: flagged ? "flag.fill" : "flag", label: "\(flagged ? "Unflag" : "Flag") (\(shortcut(.flag)))") { model?.toggleFlag() }
+                            .foregroundStyle(Metrics.flag)
+                    }
+                    .disabled(mail?.listSelection.isEmpty != false)
                 }
                 .foregroundStyle(theme.color(.secondaryText))
                 Spacer(minLength: 12)
@@ -32,10 +39,18 @@ struct ReaderColumn: View {
                 ConfigErrorBanner(error: error, folder: configStore.folder.root)
                     .padding(EdgeInsets(top: 16, leading: 28, bottom: 0, trailing: 28))
             }
-            if let reader, reader.conversation != nil {
-                ConversationView(reader: reader)
-            } else {
-                EmptyState(title: "No Message Selected", detail: "")
+            Group {
+                if let reader, reader.conversation != nil {
+                    ConversationView(reader: reader)
+                } else {
+                    EmptyState(title: "No Message Selected", detail: "")
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let mail, mail.listSelection.count > 1 {
+                    SelectionBar(count: mail.listSelection.count, archiveShortcut: shortcut(.archive)) { model?.archive() }
+                }
             }
         }
         .background(theme.color(.reader))
@@ -48,11 +63,51 @@ struct ReaderColumn: View {
             TextField("Search mail", text: $search)
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
+                .focused($searchFocused)
+                .onChange(of: searchFocused) { _, focused in model?.isSearchFocused = focused }
+                .onChange(of: model?.searchRequests) { _, _ in searchFocused = true }
         }
         .padding(.horizontal, 12)
         .frame(minWidth: 240, maxWidth: 400)
         .frame(height: 32)
         .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+extension ReaderColumn {
+    private var flagged: Bool { mail?.selectionIsFlagged == true }
+
+    private func shortcut(_ action: ShortcutAction) -> String {
+        (model?.shortcuts ?? Shortcuts())[action].description
+    }
+}
+
+private struct SelectionBar: View {
+    @Environment(\.theme) private var theme
+    let count: Int
+    let archiveShortcut: String
+    let archive: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text("\(count) messages selected")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.color(.secondaryText))
+            Spacer(minLength: 0)
+            Button(action: archive) {
+                Label("Archive", systemImage: "archivebox")
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 6))
+            }
+            .buttonStyle(.plain)
+            .help("Archive \(count) messages (\(archiveShortcut))")
+        }
+        .padding(.horizontal, 28)
+        .frame(height: 36)
+        .background(theme.color(.toolbar), ignoresSafeAreaEdges: [])
+        .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
     }
 }
 

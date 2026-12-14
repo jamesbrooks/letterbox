@@ -149,18 +149,23 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     }
 
     public func changeLabels(_ id: String, in email: String, adding: [String] = [], removing: [String] = []) {
-        lock.withLock {
-            guard var message = accounts[email]?.messages[id] else { return }
-            accounts[email]!.historyID += 1
-            let historyID = accounts[email]!.historyID
-            message.labelIDs = message.labelIDs.filter { !removing.contains($0) } + adding.filter { !message.labelIDs.contains($0) }
-            message.historyID = historyID
-            accounts[email]!.messages[id] = message
-            var record = HistoryRecord(id: String(historyID))
-            if !adding.isEmpty { record.labelsAdded = [.init(message: ref(message), labelIds: adding)] }
-            if !removing.isEmpty { record.labelsRemoved = [.init(message: ref(message), labelIds: removing)] }
-            accounts[email]!.history.append(record)
-        }
+        lock.withLock { changeLabelsLocked(id, in: email, adding: adding, removing: removing) }
+    }
+
+    private func changeLabelsLocked(_ id: String, in email: String, adding: [String], removing: [String]) {
+        guard var message = accounts[email]?.messages[id] else { return }
+        let added = adding.filter { !message.labelIDs.contains($0) }
+        let removed = removing.filter { message.labelIDs.contains($0) && !adding.contains($0) }
+        guard !added.isEmpty || !removed.isEmpty else { return }
+        accounts[email]!.historyID += 1
+        let historyID = accounts[email]!.historyID
+        message.labelIDs = message.labelIDs.filter { !removed.contains($0) } + added
+        message.historyID = historyID
+        accounts[email]!.messages[id] = message
+        var record = HistoryRecord(id: String(historyID))
+        if !added.isEmpty { record.labelsAdded = [.init(message: ref(message), labelIds: added)] }
+        if !removed.isEmpty { record.labelsRemoved = [.init(message: ref(message), labelIds: removed)] }
+        accounts[email]!.history.append(record)
     }
 
     public func delete(_ id: String, in email: String) {
@@ -194,6 +199,32 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         }
     }
 
+    private func handlePost(_ parts: [String], email: String, request: URLRequest) -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        let body = request.httpBody.flatMap { try? JSONDecoder().decode(ModifyRequest.self, from: $0) }
+        let threadMessageIDs = { (thread: String) in self.accounts[email]!.messages.values.filter { $0.threadID == thread }.map(\.id) }
+        switch (parts.first, parts.count, parts.last) {
+        case ("threads", 3, "modify"), ("threads", 3, "trash"), ("threads", 3, "untrash"):
+            let ids = threadMessageIDs(parts[1])
+            guard !ids.isEmpty else { return notFound(url) }
+            for id in ids {
+                switch parts[2] {
+                case "trash": changeLabelsLocked(id, in: email, adding: ["TRASH"], removing: [])
+                case "untrash": changeLabelsLocked(id, in: email, adding: [], removing: ["TRASH"])
+                default: changeLabelsLocked(id, in: email, adding: body?.addLabelIds ?? [], removing: body?.removeLabelIds ?? [])
+                }
+            }
+            return respond(url, 200, GmailThread(id: parts[1], historyId: String(accounts[email]!.historyID), snippet: nil, messages: nil))
+        case ("messages", 2, "batchModify"):
+            for id in body?.ids ?? [] {
+                changeLabelsLocked(id, in: email, adding: body?.addLabelIds ?? [], removing: body?.removeLabelIds ?? [])
+            }
+            return (Data(), HTTPURLResponse(url: url, statusCode: 204, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        default:
+            return notFound(url)
+        }
+    }
+
     private func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
         log.append(request)
         let url = request.url!
@@ -222,10 +253,15 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         let value = { (name: String) in query.first { $0.name == name }?.value }
         let values = { (name: String) in query.filter { $0.name == name }.compactMap(\.value) }
         let parts = path.split(separator: "/").map(String.init)
+        if request.httpMethod == "POST" { return handlePost(parts, email: email, request: request) }
 
         switch parts.first {
         case "profile":
             return respond(url, 200, GmailProfile(emailAddress: email, historyId: String(account.historyID)))
+        case "labels" where parts.count == 2:
+            let threads = Dictionary(grouping: account.messages.values.filter { !$0.labelIDs.contains("TRASH") && !$0.labelIDs.contains("SPAM") }, by: \.threadID)
+            let inLabel = threads.values.filter { $0.contains { $0.labelIDs.contains(parts[1]) } }
+            return respond(url, 200, LabelCounts(id: parts[1], threadsUnread: inLabel.filter { $0.contains { $0.labelIDs.contains("UNREAD") } }.count, threadsTotal: inLabel.count))
         case "labels":
             return respond(url, 200, LabelList(labels: account.labels))
         case "messages" where parts.count == 1:

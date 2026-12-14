@@ -6,7 +6,9 @@ import SwiftUI
 struct MessageTable: NSViewRepresentable {
     @Environment(\.theme) private var theme
     let sections: [ListSection]
-    @Binding var selectedID: Conversation.ID?
+    let selection: ListSelection
+    let mail: MailStore
+    let model: AppModel
 
     enum Item: Equatable {
         case header(DayGroup)
@@ -19,7 +21,8 @@ struct MessageTable: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSView {
-        let table = NSTableView()
+        let table = ListTableView()
+        table.coordinator = context.coordinator
         table.headerView = nil
         table.style = .plain
         table.intercellSpacing = .zero
@@ -27,6 +30,8 @@ struct MessageTable: NSViewRepresentable {
         table.floatsGroupRows = false
         table.usesAutomaticRowHeights = false
         table.allowsEmptySelection = true
+        table.allowsMultipleSelection = true
+        table.menu = context.coordinator.contextMenu
         table.focusRingType = .none
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
         column.resizingMask = .autoresizingMask
@@ -76,7 +81,8 @@ struct MessageTable: NSViewRepresentable {
         weak var table: NSTableView?
         private var items: [Item] = []
         private var theme: Theme?
-        private var selectedID: Conversation.ID?
+        private var selection = ListSelection()
+        let contextMenu = NSMenu()
         private var updatingSelection = false
         private var pinnedTitle: String?
         var pinned: HeaderCellView?
@@ -111,6 +117,50 @@ struct MessageTable: NSViewRepresentable {
 
         init(_ parent: MessageTable) {
             self.parent = parent
+            super.init()
+            contextMenu.delegate = self
+        }
+
+        func id(at row: Int) -> String? {
+            guard row >= 0, row < items.count, case .row(let item) = items[row] else { return nil }
+            return item.id
+        }
+
+        private func index(of id: String?) -> Int? {
+            guard let id else { return nil }
+            return items.firstIndex { if case .row(let row) = $0 { row.id == id } else { false } }
+        }
+
+        // MARK: Selection input
+
+        func click(row: Int, modifiers: NSEvent.ModifierFlags) {
+            guard let id = id(at: row) else { return }
+            let mail = parent.mail
+            if modifiers.contains(.command) {
+                mail.listSelection.toggle(id, in: mail.rowIDs)
+            } else if modifiers.contains(.shift) {
+                mail.listSelection.extend(to: id, in: mail.rowIDs)
+            } else {
+                mail.listSelection.select(id)
+            }
+        }
+
+        func arrow(_ delta: Int, extending: Bool) {
+            let mail = parent.mail
+            if extending {
+                mail.listSelection.extend(by: delta, in: mail.rowIDs)
+            } else {
+                mail.listSelection.move(by: delta, in: mail.rowIDs)
+            }
+        }
+
+        func selectAll() {
+            parent.mail.listSelection.selectAll(parent.mail.rowIDs)
+        }
+
+        func rightClick(row: Int) {
+            guard let id = id(at: row), !parent.mail.listSelection.contains(id) else { return }
+            parent.mail.listSelection.select(id)
         }
 
         func apply(_ parent: MessageTable, force: Bool) {
@@ -123,18 +173,21 @@ struct MessageTable: NSViewRepresentable {
             table.enclosingScrollView?.backgroundColor = table.backgroundColor
             if force || themeChanged || newItems != items {
                 items = newItems
-                selectedID = parent.selectedID
+                let focusChanged = selection.focus != parent.selection.focus
+                selection = parent.selection
                 updatingSelection = true
                 table.reloadData()
                 updatingSelection = false
                 syncSelection()
+                if focusChanged, let row = index(of: selection.focus) { reveal(row) }
                 pinnedTitle = nil
                 updatePinnedHeader()
-            } else if selectedID != parent.selectedID {
-                let previous = selectedID
-                selectedID = parent.selectedID
-                refresh(ids: [previous, selectedID])
+            } else if selection != parent.selection {
+                let focusChanged = selection.focus != parent.selection.focus
+                selection = parent.selection
+                refreshVisible()
                 syncSelection()
+                if focusChanged, let row = index(of: selection.focus) { reveal(row) }
             }
         }
 
@@ -142,20 +195,33 @@ struct MessageTable: NSViewRepresentable {
             guard let table else { return }
             updatingSelection = true
             defer { updatingSelection = false }
-            if let selectedID, let index = items.firstIndex(where: { if case .row(let row) = $0 { row.id == selectedID } else { false } }) {
-                table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            } else {
-                table.deselectAll(nil)
+            let indexes = IndexSet(selection.ids.compactMap { index(of: $0) })
+            if indexes != table.selectedRowIndexes {
+                table.selectRowIndexes(indexes, byExtendingSelection: false)
             }
         }
 
-        private func refresh(ids: [Conversation.ID?]) {
+        /// Scrolls a row into view without leaving it under the pinned day header.
+        private func reveal(_ row: Int) {
+            guard let table, let scroll = table.enclosingScrollView else { return }
+            let rect = table.rect(ofRow: row)
+            let clip = scroll.contentView
+            let top = clip.bounds.minY + MessageTable.headerHeight
+            if rect.minY < top && clip.bounds.minY > 0 {
+                clip.scroll(to: NSPoint(x: 0, y: max(rect.minY - MessageTable.headerHeight, 0)))
+                scroll.reflectScrolledClipView(clip)
+            } else {
+                table.scrollRowToVisible(row)
+            }
+        }
+
+        private func refreshVisible() {
             guard let table else { return }
             let visible = table.rows(in: table.visibleRect)
             for index in visible.lowerBound ..< visible.upperBound {
-                guard case .row(let row) = items[index], ids.contains(row.id),
+                guard case .row(let row) = items[index],
                       let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MessageCellView else { continue }
-                cell.configure(row, isSelected: row.id == selectedID, theme: parent.theme)
+                cell.configure(row, isSelected: selection.contains(row.id), theme: parent.theme)
             }
         }
 
@@ -191,20 +257,133 @@ struct MessageTable: NSViewRepresentable {
                 return cell
             case .row(let item):
                 let cell = tableView.makeView(withIdentifier: MessageCellView.identifier, owner: nil) as? MessageCellView ?? MessageCellView()
-                cell.configure(item, isSelected: item.id == selectedID, theme: parent.theme)
+                cell.configure(item, isSelected: selection.contains(item.id), theme: parent.theme)
                 return cell
             }
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updatingSelection, let table else { return }
-            let index = table.selectedRow
-            guard index >= 0, case .row(let row) = items[index] else { return }
-            let previous = selectedID
-            selectedID = row.id
-            refresh(ids: [previous, row.id])
-            parent.selectedID = row.id
+            let ids = table.selectedRowIndexes.compactMap { id(at: $0) }
+            guard Set(ids) != selection.ids else { return }
+            // Selection changed through accessibility; mirror it into the model.
+            var next = ListSelection()
+            for id in ids { next.toggle(id, in: parent.mail.rowIDs) }
+            parent.mail.listSelection = next
         }
+    }
+}
+
+extension MessageTable.Coordinator: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let mail = parent.mail
+        guard !mail.listSelection.isEmpty else { return }
+        let shortcuts = parent.model.shortcuts
+        func add(_ title: String, _ action: Selector, _ key: ShortcutAction?) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            if let key { item.setShortcut(shortcuts[key]) }
+            menu.addItem(item)
+        }
+        add(mail.selectionIsUnread ? "Mark as Read" : "Mark as Unread", #selector(toggleRead), .toggleRead)
+        add(mail.selectionIsFlagged ? "Unflag" : "Flag", #selector(toggleFlag), .flag)
+        menu.addItem(.separator())
+        add("Archive", #selector(archive), .archive)
+        let accounts = Set(mail.selectedConversations.map(\.accountID))
+        let move = NSMenuItem(title: "Move To", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        for account in mail.accounts where accounts.contains(account.id) {
+            if accounts.count > 1 { submenu.addItem(.sectionHeader(title: account.name)) }
+            for label in mail.moveTargets(accountID: account.id) {
+                let item = NSMenuItem(title: LabelNames.display(label), action: #selector(moveTo(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = MoveTarget(accountID: account.id, label: label)
+                submenu.addItem(item)
+            }
+        }
+        move.submenu = submenu
+        menu.addItem(move)
+        add("Delete", #selector(delete), .delete)
+    }
+
+    @objc private func toggleRead() { parent.model.toggleRead() }
+    @objc private func toggleFlag() { parent.model.toggleFlag() }
+    @objc private func archive() { parent.model.archive() }
+    @objc private func delete() { parent.model.delete() }
+    @objc private func moveTo(_ item: NSMenuItem) {
+        guard let target = item.representedObject as? MoveTarget else { return }
+        parent.model.move(to: target.label, accountID: target.accountID)
+    }
+}
+
+private final class MoveTarget: NSObject {
+    let accountID: String
+    let label: GmailLabel
+    init(accountID: String, label: GmailLabel) {
+        self.accountID = accountID
+        self.label = label
+    }
+}
+
+extension NSMenuItem {
+    func setShortcut(_ shortcut: Shortcut) {
+        let key: String = switch shortcut.key {
+        case .character(let character): String(character)
+        case .delete: "\u{8}"
+        case .forwardDelete: "\u{7F}"
+        case .returnKey: "\r"
+        case .escape: "\u{1B}"
+        case .tab: "\t"
+        case .space: " "
+        default: ""
+        }
+        keyEquivalent = key
+        var flags: NSEvent.ModifierFlags = []
+        if shortcut.modifiers.contains(.command) { flags.insert(.command) }
+        if shortcut.modifiers.contains(.shift) { flags.insert(.shift) }
+        if shortcut.modifiers.contains(.option) { flags.insert(.option) }
+        if shortcut.modifiers.contains(.control) { flags.insert(.control) }
+        keyEquivalentModifierMask = flags
+    }
+}
+
+/// Sends clicks, arrows and Select All to the list's `ListSelection`, so selection behaves like Mail's.
+final class ListTableView: NSTableView {
+    weak var coordinator: MessageTable.Coordinator?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard let window else { return }
+        window.initialFirstResponder = self
+        window.makeFirstResponder(self)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        coordinator?.click(row: row, modifiers: event.modifierFlags)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        coordinator?.rightClick(row: row(at: convert(event.locationInWindow, from: nil)))
+        return super.menu(for: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.numericPad, .function])
+        switch event.keyCode {
+        case 125 where flags.subtracting(.shift).isEmpty:
+            coordinator?.arrow(1, extending: flags.contains(.shift))
+        case 126 where flags.subtracting(.shift).isEmpty:
+            coordinator?.arrow(-1, extending: flags.contains(.shift))
+        default:
+            super.keyDown(with: event)
+        }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        coordinator?.selectAll()
     }
 }
 
@@ -248,6 +427,7 @@ final class MessageCellView: NSTableCellView {
     private let count = label(.systemFont(ofSize: 11))
     private let snippet = label(.systemFont(ofSize: 12), lines: 2)
     private let dot = NSView()
+    private let flag = NSImageView(image: NSImage(systemSymbolName: "flag.fill", accessibilityDescription: "Flagged") ?? NSImage())
     private let divider = NSView()
     private var fill = NSColor.clear
 
@@ -255,7 +435,9 @@ final class MessageCellView: NSTableCellView {
         super.init(frame: .zero)
         identifier = Self.identifier
         wantsLayer = true
-        for view in [sender, time, subject, count, snippet, dot, divider] { addSubview(view) }
+        for view in [sender, time, subject, count, snippet, dot, divider, flag] { addSubview(view) }
+        flag.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
+        flag.contentTintColor = NSColor(srgbRed: 0xf5 / 255, green: 0xa6 / 255, blue: 0x23 / 255, alpha: 1)
         time.alignment = .right
         count.alignment = .right
         dot.wantsLayer = true
@@ -287,9 +469,10 @@ final class MessageCellView: NSTableCellView {
         snippet.stringValue = conversation.snippet
         snippet.textColor = secondary
         dot.isHidden = !conversation.isUnread || isSelected
+        flag.isHidden = !conversation.isFlagged
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
         needsLayout = true
     }
 
@@ -307,6 +490,7 @@ final class MessageCellView: NSTableCellView {
         subject.frame = NSRect(x: left, y: 28, width: max(content - countWidth - (countWidth > 0 ? 6 : 0), 0), height: 15)
         snippet.frame = NSRect(x: left, y: 45, width: content, height: 30)
         dot.frame = NSRect(x: 12, y: 13, width: 9, height: 9)
+        flag.frame = NSRect(x: 11, y: 29, width: 11, height: 12)
         divider.frame = NSRect(x: 0, y: bounds.height - 1, width: width, height: 1)
     }
 }
