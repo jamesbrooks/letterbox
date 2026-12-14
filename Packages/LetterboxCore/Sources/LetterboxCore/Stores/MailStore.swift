@@ -6,6 +6,8 @@ public enum AccountStatus: Equatable, Sendable {
     case signedOut
     case signingIn
     case syncing
+    /// First download of the recent window: messages so far and the target.
+    case filling(Int, Int)
     case ready
     case needsSignIn
     case failed(String)
@@ -17,6 +19,13 @@ public struct AccountState: Identifiable, Equatable, Sendable {
     public var gmail: String
     public var status: AccountStatus
     public var labels: [GmailLabel] = []
+
+    public var isSyncing: Bool {
+        switch status {
+        case .syncing, .filling: true
+        default: false
+        }
+    }
 
     public init(id: String, name: String, gmail: String, status: AccountStatus, labels: [GmailLabel] = []) {
         self.id = id
@@ -75,6 +84,7 @@ public final class MailStore {
     @ObservationIgnored private var labelTask: Task<Void, Never>?
     @ObservationIgnored private var schedulers: [String: SyncScheduler] = [:]
     @ObservationIgnored private var loggedFirstList = false
+    @ObservationIgnored private var labelObservation: Task<Void, Never>?
 
     public init(services: MailServices?) {
         self.services = services
@@ -94,7 +104,7 @@ public final class MailStore {
                 return AccountState(id: account.id, name: account.name, gmail: account.gmail, status: previous?.status ?? (signedIn ? .ready : .signedOut), labels: previous?.labels ?? [])
             }
             startObserving()
-            loadLabels()
+            observeLabels()
             syncAll()
         }
         for account in config.accounts {
@@ -137,12 +147,23 @@ public final class MailStore {
         }
     }
 
-    private func loadLabels() {
-        guard let cache = services?.cache else { return }
+    /// Folders come straight from the cache, so they show before any network and update when sync stores new ones.
+    private func observeLabels() {
+        labelObservation?.cancel()
+        guard let services else { return }
         let ids = accounts.map(\.id)
-        Task {
-            let labels = await Task.detached { ids.map { (try? cache.labels(for: $0)) ?? [] } }.value
-            for (id, list) in zip(ids, labels) { self.update(id) { $0.labels = list } }
+        let observation = ValueObservation.tracking { db in
+            try ids.map { try MailCache.labels(db, accountID: $0) }
+        }
+        labelObservation = Task { [weak self] in
+            do {
+                for try await lists in observation.values(in: services.cache.writer) {
+                    guard let self else { return }
+                    for (id, list) in zip(ids, lists) { self.update(id) { $0.labels = list } }
+                }
+            } catch {
+                Log.sync.error("Label observation stopped: \(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -163,6 +184,10 @@ public final class MailStore {
         if let existing = schedulers[accountID] { return existing }
         guard let services else { return nil }
         let service = services.service(for: accountID, limit: config.sync.recentMessages)
+        let progress: @Sendable (Int, Int) -> Void = { [weak self] messages, limit in
+            Task { @MainActor in self?.fillProgressed(service.accountID, messages: messages, limit: limit) }
+        }
+        Task { await service.engine.setProgressHandler(progress) }
         let scheduler = SyncScheduler { [weak self] in
             await self?.runSync(service)
         }
@@ -170,16 +195,21 @@ public final class MailStore {
         return scheduler
     }
 
+    private func fillProgressed(_ accountID: String, messages: Int, limit: Int) {
+        update(accountID) {
+            if case .filling = $0.status { $0.status = .filling(messages, limit) }
+        }
+    }
+
     private func runSync(_ service: AccountService) async {
-        update(service.accountID) { if $0.status != .needsSignIn { $0.status = .syncing } }
+        let cache = service.engine.cache
+        let accountID = service.accountID
+        let complete = await Task.detached { (try? cache.isWindowComplete(for: accountID)) ?? false }.value
+        update(service.accountID) { if $0.status != .needsSignIn { $0.status = complete ? .syncing : .filling(0, self.config.sync.recentMessages) } }
         do {
             try await service.engine.sync()
-            let labels = (try? await Task.detached { try service.engine.cachedLabels() }.value) ?? []
             isOffline = false
-            update(service.accountID) {
-                $0.status = .ready
-                $0.labels = labels
-            }
+            update(service.accountID) { $0.status = .ready }
         } catch AuthError.signInRequired {
             update(service.accountID) { $0.status = .needsSignIn }
         } catch where error.isOffline {

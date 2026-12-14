@@ -165,6 +165,12 @@ private struct AccountSection: View {
         switch account.status {
         case .syncing, .signingIn:
             ProgressView().controlSize(.mini)
+        case .filling(let messages, let limit):
+            ProgressView(value: Double(min(messages, limit)), total: Double(max(limit, 1)))
+                .progressViewStyle(.linear)
+                .controlSize(.mini)
+                .frame(width: 36)
+                .help("Downloading recent mail: \(messages) of \(limit) messages")
         case .signedOut where mail?.isConfigured == true:
             SignInButton(mail: mail, accountID: account.id, title: "Sign In")
         case .needsSignIn:

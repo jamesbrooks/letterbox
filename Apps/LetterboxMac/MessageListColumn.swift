@@ -62,7 +62,7 @@ struct MessageListColumn: View {
             } else if !mail.sections.isEmpty {
                 MessageTable(sections: mail.sections, selectedID: $selectedID)
                     .id(mail.selection)
-            } else if mail.isLoadingList || (mail.accounts.contains { $0.status == .syncing } && mail.listCount == 0) {
+            } else if mail.isLoadingList || (mail.accounts.contains { $0.isSyncing } && mail.listCount == 0) {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if mail.accounts.allSatisfy({ $0.status == .signedOut }) {
                 EmptyState(title: "No Accounts Signed In", detail: "Click Sign In next to an account in the sidebar.")

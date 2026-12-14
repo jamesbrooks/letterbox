@@ -185,9 +185,3 @@ extension SyncEngine {
         return threads.flatMap { thread in (thread.messages ?? []).map { CachedMessage(accountID: accountID, message: $0) } }
     }
 }
-
-extension SyncEngine {
-    public nonisolated func cachedLabels() throws -> [GmailLabel] {
-        try cache.labels(for: accountID)
-    }
-}
