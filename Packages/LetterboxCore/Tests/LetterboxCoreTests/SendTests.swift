@@ -9,7 +9,7 @@ struct SendTests {
     let cache: MailCache
     let client: GmailClient
     let clock = MutableClock(.at("2026-12-14T00:00:00Z"))
-    let smtpConfig = AppConfig.SMTPServer(host: "127.0.0.1", port: 0, security: "plain", username: "login@mailhost.example")
+    let smtpConfig = AppConfig.SMTPServer(host: "127.0.0.1", port: 0, security: "tls", username: "login@mailhost.example")
 
     init() throws {
         cache = try MailCache.inMemory()
@@ -54,12 +54,12 @@ struct SendTests {
     }
 
     @Test func purelymailRouteUsesTheFromAddressAsMailFromThenInsertsIntoSent() async throws {
-        let smtp = FakeSMTPServer(username: "login@mailhost.example", password: "secret", ownedDomains: ["home.example"])
+        let smtp = TestTLS.server()
         let port = try await smtp.start()
         defer { smtp.stop() }
         var config = smtpConfig
         config.port = Int(port)
-        let outbox = await outbox(smtp: SwiftSMTPTransport(), server: config)
+        let outbox = await outbox(smtp: TestTLS.transport(), server: config)
         try await outbox.enqueue(draft(draftID: nil), delay: 0)
         await outbox.drain()
 
@@ -83,13 +83,13 @@ struct SendTests {
     }
 
     @Test func serverRefusingTheSenderFailsWithoutAnySentCopy() async throws {
-        let smtp = FakeSMTPServer(username: "login@mailhost.example", password: "secret", ownedDomains: ["home.example"])
+        let smtp = TestTLS.server()
         let port = try await smtp.start()
         defer { smtp.stop() }
         var config = smtpConfig
         config.port = Int(port)
         let events = Locked<[OutboxEvent]>([])
-        let outbox = await outbox(smtp: SwiftSMTPTransport(), server: config, events: events)
+        let outbox = await outbox(smtp: TestTLS.transport(), server: config, events: events)
         try await outbox.enqueue(draft(from: "me@elsewhere.example"), delay: 0)
         await outbox.drain()
         let item = try #require(try await outbox.items().first)
@@ -101,13 +101,13 @@ struct SendTests {
     }
 
     @Test func connectionDroppedAfterAcceptanceCountsAsSent() async throws {
-        let smtp = FakeSMTPServer(username: "login@mailhost.example", password: "secret", ownedDomains: ["home.example"])
+        let smtp = TestTLS.server()
         let port = try await smtp.start()
         defer { smtp.stop() }
         smtp.dropAfterNextData()
         var config = smtpConfig
         config.port = Int(port)
-        let outbox = await outbox(smtp: SwiftSMTPTransport(timeout: 2), server: config)
+        let outbox = await outbox(smtp: TestTLS.transport(timeout: 5), server: config)
         try await outbox.enqueue(draft(), delay: 0)
         await outbox.drain()
         #expect(smtp.transactions.count == 1)
@@ -116,14 +116,14 @@ struct SendTests {
     }
 
     @Test func wrongPasswordWaitsForANewOne() async throws {
-        let smtp = FakeSMTPServer(username: "login@mailhost.example", password: "secret", ownedDomains: ["home.example"])
+        let smtp = TestTLS.server()
         let port = try await smtp.start()
         defer { smtp.stop() }
         var config = smtpConfig
         config.port = Int(port)
         let passwords = MemorySMTPPasswordStore(["login@mailhost.example": "wrong"])
         let events = Locked<[OutboxEvent]>([])
-        let outbox = await outbox(smtp: SwiftSMTPTransport(), passwords: passwords, server: config, events: events)
+        let outbox = await outbox(smtp: TestTLS.transport(), passwords: passwords, server: config, events: events)
         try await outbox.enqueue(draft(), delay: 0)
         await outbox.drain()
         #expect(events.withLock { $0 } == [.needsPassword(server: "purelymail", username: "login@mailhost.example")])

@@ -37,7 +37,7 @@ public final class MailServices: Sendable {
     private let state: Locked<[String: AccountService]>
     private let bodyLimit = Locked(200 * 1_048_576)
 
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = SwiftSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil) {
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil) {
         self.simulateNewMail = simulateNewMail
         self.cache = cache
         self.transport = transport

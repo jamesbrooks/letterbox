@@ -133,4 +133,17 @@ struct ConfigParserTests {
             try ConfigParser.parse(text, platform: .macos)
         }
     }
+
+    @Test func onlyImplicitTLSIsAcceptedForSMTP() {
+        let text = """
+        [smtp.purelymail]
+        host = "smtp.mailhost.example"
+        port = 587
+        security = "starttls"
+        username = "login@mailhost.example"
+        """
+        #expect(throws: ConfigError(file: "config.toml", line: 4, problem: "smtp.purelymail.security must be \"tls\" (implicit TLS, usually port 465); STARTTLS and plain connections aren't supported")) {
+            try ConfigParser.parse(text, platform: .macos)
+        }
+    }
 }

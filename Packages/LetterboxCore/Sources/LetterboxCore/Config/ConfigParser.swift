@@ -44,10 +44,14 @@ public enum ConfigParser {
         if let smtp = try root.table("smtp") {
             for name in smtp.table.keys.sorted() {
                 guard let server = try smtp.table(name) else { continue }
+                let security = try server.string("security") ?? "tls"
+                guard security.lowercased() == "tls" else {
+                    throw server.error("security", "smtp.\(name).security must be \"tls\" (implicit TLS, usually port 465); STARTTLS and plain connections aren't supported")
+                }
                 config.smtp[name] = AppConfig.SMTPServer(
                     host: try server.requiredString("host"),
                     port: try server.int("port") ?? 465,
-                    security: try server.string("security") ?? "tls",
+                    security: security,
                     username: try server.requiredString("username")
                 )
             }

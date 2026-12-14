@@ -1,6 +1,7 @@
 #if DEBUG
 import Foundation
 import Network
+import Security
 
 /// One SMTP transaction a fake server or transport accepted.
 public struct SMTPTransaction: Sendable, Equatable {
@@ -10,7 +11,7 @@ public struct SMTPTransaction: Sendable, Equatable {
     public var data: Data
 }
 
-/// A plain-TCP SMTP server on localhost that behaves like Purelymail: AUTH LOGIN, and MAIL FROM must be on a domain the login owns.
+/// An SMTP server on localhost that behaves like Purelymail: implicit TLS when given an identity, AUTH PLAIN or LOGIN, and MAIL FROM must be on a domain the login owns.
 public final class FakeSMTPServer: @unchecked Sendable {
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "fake-smtp")
@@ -19,17 +20,41 @@ public final class FakeSMTPServer: @unchecked Sendable {
     private var accepted: [SMTPTransaction] = []
     private var rejectData: String?
     private var dropAfterData = false
+    private var usedMechanisms: [String] = []
+    private var silent = false
+    private var longGreeting = false
     public let username: String
     public let password: String
     public let ownedDomains: Set<String>
+    public let mechanisms: [String]
+    private let identity: SecIdentity?
 
-    public init(username: String, password: String, ownedDomains: Set<String>) {
+    public init(username: String, password: String, ownedDomains: Set<String>, identity: SecIdentity? = nil, mechanisms: [String] = ["LOGIN", "PLAIN"]) {
         self.username = username
         self.password = password
         self.ownedDomains = Set(ownedDomains.map { $0.lowercased() })
+        self.identity = identity
+        self.mechanisms = mechanisms
     }
 
     public var transactions: [SMTPTransaction] { lock.withLock { accepted } }
+
+    /// The AUTH mechanism each login used, in order.
+    public var mechanismsUsed: [String] { lock.withLock { usedMechanisms } }
+
+    /// Accept connections but never answer.
+    public var isSilent: Bool {
+        get { lock.withLock { silent } }
+        set { lock.withLock { silent = newValue } }
+    }
+
+    /// Greet with a multi-line 220 reply.
+    public var multiLineGreeting: Bool {
+        get { lock.withLock { longGreeting } }
+        set { lock.withLock { longGreeting = newValue } }
+    }
+
+    fileprivate func usedMechanism(_ name: String) { lock.withLock { usedMechanisms.append(name) } }
 
     /// The next DATA gets this reply (for example "451 4.3.0 try later") instead of 250.
     public func rejectNextData(with reply: String) { lock.withLock { rejectData = reply } }
@@ -38,7 +63,14 @@ public final class FakeSMTPServer: @unchecked Sendable {
     public func dropAfterNextData() { lock.withLock { dropAfterData = true } }
 
     public func start() async throws -> UInt16 {
-        let parameters = NWParameters.tcp
+        let parameters: NWParameters
+        if let identity, let secIdentity = sec_identity_create(identity) {
+            let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, secIdentity)
+            parameters = NWParameters(tls: tls)
+        } else {
+            parameters = .tcp
+        }
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
         lock.withLock { self.listener = listener }
@@ -75,8 +107,10 @@ public final class FakeSMTPServer: @unchecked Sendable {
     private func accept(_ connection: NWConnection) {
         lock.withLock { connections.append(connection) }
         connection.start(queue: queue)
+        let (silent, longGreeting) = lock.withLock { (silent, longGreeting) }
+        guard !silent else { return }
         let session = Session(server: self, connection: connection)
-        session.reply("220 fake.smtp ESMTP")
+        session.reply(longGreeting ? "220-fake.smtp ESMTP\r\n220-No unsolicited mail\r\n220 Ready" : "220 fake.smtp ESMTP")
         session.read()
     }
 
@@ -94,7 +128,7 @@ public final class FakeSMTPServer: @unchecked Sendable {
     }
 
     private final class Session: @unchecked Sendable {
-        enum Stage { case command, authUser, authPassword, data }
+        enum Stage { case command, authPlain, authUser, authPassword, data }
         let server: FakeSMTPServer
         let connection: NWConnection
         var buffer = Data()
@@ -152,6 +186,10 @@ public final class FakeSMTPServer: @unchecked Sendable {
 
         private func handle(_ line: String) {
             switch stage {
+            case .authPlain:
+                stage = .command
+                plain(line)
+                return
             case .authUser:
                 user = Data(base64Encoded: line).map { String(decoding: $0, as: UTF8.self) }
                 stage = .authPassword
@@ -168,8 +206,19 @@ public final class FakeSMTPServer: @unchecked Sendable {
             }
             let upper = line.uppercased()
             if upper.hasPrefix("EHLO") || upper.hasPrefix("HELO") {
-                reply("250-fake.smtp\r\n250-AUTH LOGIN PLAIN\r\n250 8BITMIME")
-            } else if upper.hasPrefix("AUTH LOGIN") {
+                let auth = server.mechanisms.isEmpty ? "" : "250-AUTH \(server.mechanisms.joined(separator: " "))\r\n"
+                reply("250-fake.smtp\r\n250-PIPELINING\r\n250-SIZE 52428800\r\n\(auth)250 8BITMIME")
+            } else if upper.hasPrefix("AUTH PLAIN"), server.mechanisms.contains("PLAIN") {
+                server.usedMechanism("PLAIN")
+                let token = line.dropFirst("AUTH PLAIN".count).trimmingCharacters(in: .whitespaces)
+                if token.isEmpty {
+                    stage = .authPlain
+                    reply("334 ")
+                } else {
+                    plain(token)
+                }
+            } else if upper.hasPrefix("AUTH LOGIN"), server.mechanisms.contains("LOGIN") {
+                server.usedMechanism("LOGIN")
                 stage = .authUser
                 reply("334 VXNlcm5hbWU6")
             } else if upper.hasPrefix("MAIL FROM:") {
@@ -198,6 +247,13 @@ public final class FakeSMTPServer: @unchecked Sendable {
             } else {
                 reply("502 5.5.2 Unknown command")
             }
+        }
+
+        private func plain(_ token: String) {
+            let parts = Data(base64Encoded: token).map { $0.split(separator: 0, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) } } ?? []
+            user = parts.count == 3 ? parts[1] : nil
+            authed = parts.count == 3 && parts[1] == server.username && parts[2] == server.password
+            reply(authed ? "235 2.7.0 Authentication successful" : "535 5.7.8 Authentication credentials invalid")
         }
 
         static func address(_ line: String) -> String {

@@ -11,7 +11,6 @@ let package = Package(
         .package(url: "https://github.com/dduan/TOMLDecoder", from: "0.4.0"),
         .package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0"),
         .package(url: "https://github.com/scinfu/SwiftSoup", from: "2.7.0"),
-        .package(url: "https://github.com/sersoft-gmbh/swift-smtp", from: "2.19.0"),
     ],
     targets: [
         .target(
@@ -20,7 +19,6 @@ let package = Package(
                 .product(name: "TOMLDecoder", package: "TOMLDecoder"),
                 .product(name: "GRDB", package: "GRDB.swift"),
                 .product(name: "SwiftSoup", package: "SwiftSoup"),
-                .product(name: "SwiftSMTP", package: "swift-smtp"),
             ],
             resources: [.copy("Resources/Themes"), .copy("Resources/config.toml")]
         ),

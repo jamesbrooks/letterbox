@@ -1,7 +1,6 @@
 import Foundation
-import NIO
+import Network
 import Security
-import SwiftSMTP
 
 /// What goes over SMTP: the envelope sender, every recipient (Bcc included) and the message without its Bcc header.
 public struct SMTPEnvelope: Sendable, Equatable {
@@ -44,97 +43,238 @@ public protocol SMTPTransport: Sendable {
     func send(_ envelope: SMTPEnvelope, server: AppConfig.SMTPServer, password: String) async throws
 }
 
-/// swift-smtp with implicit TLS (or STARTTLS, or plain for local tests) and AUTH LOGIN; one event loop thread per send.
-public struct SwiftSMTPTransport: SMTPTransport {
-    /// swift-smtp has no reply timeout, so a server that goes quiet would hold the send forever.
+/// A small SMTP client on Network.framework: implicit TLS, AUTH PLAIN or LOGIN, one connection per send.
+public struct NetworkSMTPTransport: SMTPTransport {
     let timeout: TimeInterval
+    /// Replaces the system's certificate check; only tests set it, to trust the fake server's own certificate.
+    let trust: (@Sendable (SecTrust) -> Bool)?
 
     public init(timeout: TimeInterval = 120) {
+        self.init(timeout: timeout, trust: nil)
+    }
+
+    init(timeout: TimeInterval, trust: (@Sendable (SecTrust) -> Bool)?) {
         self.timeout = timeout
+        self.trust = trust
     }
 
     public func send(_ envelope: SMTPEnvelope, server: AppConfig.SMTPServer, password: String) async throws {
-        let encryption: Configuration.Server.Encryption = switch server.security.lowercased() {
-        case "starttls": .startTLS(.always)
-        case "plain", "none": .plain
-        default: .ssl
+        guard server.security.lowercased() == "tls" else {
+            throw SMTPError.rejected("security = \"\(server.security)\" isn't supported; use \"tls\" (implicit TLS)")
         }
-        let configuration = Configuration(
-            server: .init(hostname: server.host, port: server.port, encryption: encryption),
-            connectionTimeOut: .seconds(30),
-            credentials: .init(username: server.username, password: password),
-            featureFlags: [.useESMTP]
-        )
-        let tracker = AcceptanceTracker()
-        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-        defer { group.shutdownGracefully { _ in } }
-        // No connection cap: swift-smtp traps if a capped Mailer is freed right after a failed send.
-        let mailer = Mailer(group: group, configuration: configuration, maxConnections: nil, transmissionLogger: tracker)
-        let email = PrecomposedEmail(senderAddress: envelope.from, recipientAddresses: envelope.recipients, messageData: envelope.data)
+        guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: server.port)) else {
+            throw SMTPError.rejected("port \(server.port) isn't valid")
+        }
+        let connection = NWConnection(host: NWEndpoint.Host(server.host), port: port, using: parameters())
+        let session = SMTPSession(connection: connection)
+        let progress = Locked(SMTPSession.Progress())
+        let timeout = timeout
+        defer { connection.cancel() }
         do {
-            try await withTimeout(timeout) { try await mailer.send(email) }
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    try await withTaskCancellationHandler {
+                        try await session.run(envelope, username: server.username, password: password, progress: progress)
+                    } onCancel: {
+                        connection.cancel()
+                    }
+                }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(timeout))
+                    throw SMTPError.temporary("the mail server stopped answering")
+                }
+                try await group.next()
+                group.cancelAll()
+            }
         } catch {
-            if tracker.accepted {
+            let progress = progress.withLock { $0 }
+            if progress.accepted {
                 Log.send.info("SMTP closed untidily after accepting the message: \(String(describing: error), privacy: .public)")
                 return
             }
-            throw Self.classify(error, authenticated: tracker.authenticated)
+            if let error = error as? SMTPError { throw error }
+            throw SMTPError.temporary(String(describing: error))
         }
     }
 
-    private func withTimeout(_ seconds: TimeInterval, _ work: @escaping @Sendable () async throws -> Void) async throws {
-        let pending = Locked<CheckedContinuation<Void, any Error>?>(nil)
-        let finish: @Sendable (Result<Void, any Error>) -> Void = { result in
-            pending.withLock { continuation in
-                continuation?.resume(with: result)
-                continuation = nil
-            }
+    private func parameters() -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        if let trust {
+            sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { @Sendable _, secTrust, complete in
+                complete(trust(sec_trust_copy_ref(secTrust).takeRetainedValue()))
+            }, DispatchQueue(label: "smtp-trust"))
         }
-        var timer: Task<Void, Never>?
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-            pending.withLock { $0 = continuation }
-            Task {
-                do {
-                    try await work()
-                    finish(.success(()))
-                } catch {
-                    finish(.failure(error))
-                }
-            }
-            timer = Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                finish(.failure(SMTPError.temporary("the mail server stopped answering")))
-            }
-        }
-        timer?.cancel()
+        let tcp = NWProtocolTCP.Options()
+        tcp.connectionTimeout = 30
+        return NWParameters(tls: tls, tcp: tcp)
     }
 
-    static func classify(_ error: any Error, authenticated: Bool) -> SMTPError {
-        if let error = error as? SMTPError { return error }
-        guard let server = error as? ServerError else { return .temporary(String(describing: error)) }
-        let reply = server.serverMessage.trimmingCharacters(in: .whitespacesAndNewlines)
-        let code = Int(reply.prefix(3)) ?? 0
-        if !authenticated && [530, 534, 535, 454].contains(code) { return .authentication(reply) }
-        return (400 ..< 500).contains(code) ? .temporary(reply) : .rejected(reply)
+    static func classify(_ reply: SMTPSession.Reply, authenticated: Bool) -> SMTPError {
+        if !authenticated && [530, 534, 535, 454].contains(reply.code) { return .authentication(reply.text) }
+        return (400 ..< 500).contains(reply.code) ? .temporary(reply.text) : .rejected(reply.text)
     }
 }
 
-/// Watches swift-smtp's transcript: it writes QUIT only after DATA got its 250, so QUIT means the message was accepted.
-final class AcceptanceTracker: SMTPLogger, @unchecked Sendable {
-    private let lock = NSLock()
-    private var sawQuit = false
-    private var sawMailFrom = false
+/// One SMTP conversation; it runs on a single task, so its buffer needs no lock.
+final class SMTPSession: @unchecked Sendable {
+    struct Reply: Equatable {
+        var code: Int
+        var lines: [String]
+        var text: String { "\(code) " + lines.joined(separator: " ") }
+    }
 
-    var accepted: Bool { lock.withLock { sawQuit } }
-    var authenticated: Bool { lock.withLock { sawMailFrom } }
+    struct Progress {
+        var authenticated = false
+        var accepted = false
+    }
 
-    func logSMTPMessage(_ message: @autoclosure () -> String) {
-        let line = message()
-        guard line.hasPrefix("💻") else { return }
-        let command = line.dropFirst(2).trimmingCharacters(in: .whitespaces).uppercased()
-        lock.withLock {
-            if command.hasPrefix("QUIT") { sawQuit = true }
-            if command.hasPrefix("MAIL FROM") { sawMailFrom = true }
+    private let connection: NWConnection
+    private var buffer = Data()
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func run(_ envelope: SMTPEnvelope, username: String, password: String, progress: Locked<Progress>) async throws {
+        try await open()
+        try expect(await reply(), 220, progress)
+        let hello = try await command("EHLO [127.0.0.1]", expecting: 250, progress)
+        try await authenticate(Self.authMechanisms(hello), username: username, password: password, progress)
+        progress.withLock { $0.authenticated = true }
+        try await command("MAIL FROM:<\(envelope.from)>", expecting: 250, progress)
+        for recipient in envelope.recipients {
+            try expect(await send("RCPT TO:<\(recipient)>"), [250, 251], progress)
+        }
+        try await command("DATA", expecting: 354, progress)
+        try await write(Self.dotStuffed(envelope.data))
+        try expect(await reply(), 250, progress)
+        progress.withLock { $0.accepted = true }
+        _ = try? await send("QUIT")
+    }
+
+    private func authenticate(_ mechanisms: Set<String>, username: String, password: String, _ progress: Locked<Progress>) async throws {
+        if mechanisms.contains("PLAIN") {
+            let token = Data("\0\(username)\0\(password)".utf8).base64EncodedString()
+            try await command("AUTH PLAIN \(token)", expecting: 235, progress)
+        } else if mechanisms.contains("LOGIN") {
+            try await command("AUTH LOGIN", expecting: 334, progress)
+            try await command(Data(username.utf8).base64EncodedString(), expecting: 334, progress)
+            try await command(Data(password.utf8).base64EncodedString(), expecting: 235, progress)
+        } else {
+            throw SMTPError.authentication("the server offers neither AUTH PLAIN nor AUTH LOGIN")
+        }
+    }
+
+    static func authMechanisms(_ hello: Reply) -> Set<String> {
+        var mechanisms = Set<String>()
+        for line in hello.lines.dropFirst() {
+            let words = line.uppercased().split(whereSeparator: { $0 == " " || $0 == "=" })
+            if words.first == "AUTH" { mechanisms.formUnion(words.dropFirst().map(String.init)) }
+        }
+        return mechanisms
+    }
+
+    /// Normalises line endings to CRLF, doubles leading dots, and adds the closing dot line.
+    static func dotStuffed(_ data: Data) -> Data {
+        var lines = data.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
+        var out = Data(capacity: data.count + data.count / 50 + 8)
+        for var line in lines {
+            if line.last == UInt8(ascii: "\r") { line = line.dropLast() }
+            if line.first == UInt8(ascii: ".") { out.append(UInt8(ascii: ".")) }
+            out.append(line)
+            out.append(contentsOf: [13, 10])
+        }
+        out.append(contentsOf: Array(".\r\n".utf8))
+        return out
+    }
+
+    @discardableResult
+    private func command(_ line: String, expecting code: Int, _ progress: Locked<Progress>) async throws -> Reply {
+        let reply = try await send(line)
+        try expect(reply, [code], progress)
+        return reply
+    }
+
+    private func expect(_ reply: Reply, _ code: Int, _ progress: Locked<Progress>) throws {
+        try expect(reply, [code], progress)
+    }
+
+    private func expect(_ reply: Reply, _ codes: Set<Int>, _ progress: Locked<Progress>) throws {
+        guard !codes.contains(reply.code) else { return }
+        throw NetworkSMTPTransport.classify(reply, authenticated: progress.withLock { $0.authenticated })
+    }
+
+    private func send(_ line: String) async throws -> Reply {
+        try await write(Data((line + "\r\n").utf8))
+        return try await reply()
+    }
+
+    func reply() async throws -> Reply {
+        var lines: [String] = []
+        while true {
+            let line = try await readLine()
+            guard line.count >= 3, let code = Int(line.prefix(3)) else {
+                throw SMTPError.temporary("the mail server sent an unreadable reply")
+            }
+            lines.append(String(line.dropFirst(4)))
+            if line.count == 3 || line[line.index(line.startIndex, offsetBy: 3)] != "-" {
+                return Reply(code: code, lines: lines)
+            }
+        }
+    }
+
+    private func readLine() async throws -> String {
+        while true {
+            if let end = buffer.firstRange(of: Data([13, 10])) {
+                let line = String(decoding: buffer[buffer.startIndex ..< end.lowerBound], as: UTF8.self)
+                buffer.removeSubrange(buffer.startIndex ..< end.upperBound)
+                return line
+            }
+            buffer.append(try await receive())
+        }
+    }
+
+    private func receive() async throws -> Data {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, any Error>) in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { @Sendable data, _, complete, error in
+                if let error {
+                    continuation.resume(throwing: SMTPError.temporary(error.localizedDescription))
+                } else if let data, !data.isEmpty {
+                    continuation.resume(returning: data)
+                } else {
+                    continuation.resume(throwing: SMTPError.temporary(complete ? "the mail server closed the connection" : "no data from the mail server"))
+                }
+            }
+        }
+    }
+
+    private func write(_ data: Data) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            connection.send(content: data, completion: .contentProcessed { @Sendable error in
+                if let error {
+                    continuation.resume(throwing: SMTPError.temporary(error.localizedDescription))
+                } else {
+                    continuation.resume()
+                }
+            })
+        }
+    }
+
+    private func open() async throws {
+        let resumed = Locked(false)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            connection.stateUpdateHandler = { @Sendable state in
+                let result: Result<Void, any Error>? = switch state {
+                case .ready: .success(())
+                case .failed(let error), .waiting(let error): .failure(SMTPError.temporary(error.localizedDescription))
+                case .cancelled: .failure(SMTPError.temporary("the connection was cancelled"))
+                default: nil
+                }
+                guard let result, resumed.withLock({ done in defer { done = true }; return !done }) else { return }
+                continuation.resume(with: result)
+            }
+            connection.start(queue: DispatchQueue(label: "smtp"))
         }
     }
 }
