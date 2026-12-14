@@ -172,10 +172,9 @@ private struct MessageCard: View {
                 }
             }
             .frame(height: height)
-            .frame(maxWidth: styled ? 680 : .infinity)
+            .frame(maxWidth: .infinity)
             .background(styled ? theme.color(.emailBackground) : .clear)
             .clipShape(RoundedRectangle(cornerRadius: styled ? 8 : 0))
-            .frame(maxWidth: .infinity, alignment: styled ? .center : .leading)
         case .failed(let error):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Couldn't load this message").fontWeight(.semibold)
@@ -314,8 +313,6 @@ private struct RemoteImagesBar: View {
             }
         }
         .controlSize(.small)
-        .frame(maxWidth: 680)
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -349,8 +346,7 @@ private struct AttachmentStrip: View {
             }
         }
         .scrollIndicators(.never)
-        .frame(maxWidth: 680)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
