@@ -2,8 +2,6 @@
 
 ![Letterbox showing a conversation in the unified inbox](docs/images/screenshot.png)
 
-![The same view in the Midnight, Ember, Moss and Plum themes](docs/images/themes.png)
-
 A bespoke mail client for macOS. It shows two Gmail-backed accounts in one inbox and is set up through a TOML file.
 
 It stays light. With both accounts loaded it idles at ~70 MB of memory and averages ~0.3% CPU. Mail.app on the same two accounts used ~940 MB and ~2% CPU.
