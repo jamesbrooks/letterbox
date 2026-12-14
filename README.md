@@ -13,4 +13,4 @@ Not distributed through the App Store. Built for one person.
 
 ## Status
 
-Design approved. Implementation starts at milestone 1 (skeleton).
+See [docs/STATUS.md](docs/STATUS.md).
