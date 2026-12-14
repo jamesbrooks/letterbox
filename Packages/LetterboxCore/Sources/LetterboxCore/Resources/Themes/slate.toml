@@ -1,0 +1,26 @@
+# Slate and teal
+name = "slate"
+
+window = "#1a1d21"
+sidebar = "#22272d"
+sidebar_selection = "rgba(79,184,168,0.16)"
+sidebar_selection_text = "#bfeee6"
+sidebar_icon = "#7fcfc2"
+list = "#1c2025"
+reader = "#171a1e"
+toolbar = "#1c2025"
+pane_border = "#0d0f11"
+divider = "#262b31"
+text = "#e3e7ec"
+secondary_text = "#9aa4ae"
+group_label = "#8c97a2"
+search_field = "#262c33"
+row_selection = "rgba(79,184,168,0.15)"
+row_selection_text = "#e9fbf7"
+row_selection_secondary_text = "#a9c9c3"
+row_corner_radius = 8
+row_inset = 6
+email_background = "#f7f9fa"
+avatar = "#3a4652"
+accent = "#4fb8a8"
+thread_count = "accent"

@@ -1,0 +1,26 @@
+# Baseline (Mail.app greys)
+name = "baseline"
+
+window = "#1e1e1e"
+sidebar = "#2b2b2d"
+sidebar_selection = "#3a3a3d"
+sidebar_selection_text = "#ffffff"
+sidebar_icon = "accent"
+list = "#1f1f21"
+reader = "#19191a"
+toolbar = "#1f1f21"
+pane_border = "#000000"
+divider = "#2a2a2c"
+text = "#e6e6e6"
+secondary_text = "#a3a3a8"
+group_label = "#9a9a9e"
+search_field = "#2f2f32"
+row_selection = "#2d4a6e"
+row_selection_text = "#ffffff"
+row_selection_secondary_text = "#c9d6e6"
+row_corner_radius = 0
+row_inset = 0
+email_background = "#ffffff"
+avatar = "#4a4a50"
+accent = "#0a84ff"
+thread_count = "accent"

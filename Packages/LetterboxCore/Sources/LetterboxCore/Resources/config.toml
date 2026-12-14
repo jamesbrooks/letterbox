@@ -1,0 +1,59 @@
+theme = "baseline"
+
+[sync]
+recent_messages = 1500      # per account, kept locally
+poll_minutes = 5            # safety net behind push
+body_cache_mb = 200
+
+[push]
+enabled = true
+gcp_project = "letterbox-personal"
+
+[contacts]
+apple_contacts = false
+work_directory = true
+
+[[accounts]]
+id = "personal"
+name = "Personal"
+gmail = "me@gmail.com"
+notifications = true
+
+  [[accounts.identities]]
+  address = "me@example.com"
+  name = "James Brooks"
+  default = true
+  catch_all_domain = "example.com"   # reply from whichever alias the mail came to
+  send_via = "purelymail"
+  save_to_sent = true
+
+[[accounts]]
+id = "work"
+name = "Work"
+gmail = "me@company.example"
+notifications = true
+
+  [[accounts.identities]]
+  address = "me@company.example"
+  name = "James Brooks"
+  default = true
+  send_via = "gmail"
+
+[smtp.purelymail]
+host = "smtp.mailhost.example"
+port = 465
+security = "tls"
+username = "me@mailhost.example"
+# the password is in the Keychain, never here
+
+[compose]
+undo_send_seconds = 5
+
+[shortcuts]
+archive = "shift+cmd+a"
+
+[macos]
+# any top-level key can be overridden per platform, e.g.
+# theme = "slate"
+
+[ios]

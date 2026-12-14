@@ -1,0 +1,26 @@
+# Midnight and periwinkle (solid selection)
+name = "midnight"
+
+window = "#141826"
+sidebar = "#1a1f30"
+sidebar_selection = "accent"
+sidebar_selection_text = "#0f1324"
+sidebar_icon = "#a7b3ff"
+list = "#161b2a"
+reader = "#121624"
+toolbar = "#161b2a"
+pane_border = "#0a0d17"
+divider = "#20263a"
+text = "#e4e7f5"
+secondary_text = "#9ba2c0"
+group_label = "#8a92b3"
+search_field = "#20263a"
+row_selection = "accent"
+row_selection_text = "#0f1324"
+row_selection_secondary_text = "#2a3366"
+row_corner_radius = 8
+row_inset = 6
+email_background = "#ffffff"
+avatar = "#343c5c"
+accent = "#9aa8ff"
+thread_count = "accent"

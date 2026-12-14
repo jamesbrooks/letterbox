@@ -1,0 +1,46 @@
+name: Letterbox
+options:
+  bundleIdPrefix: net.jamesbrooks
+  deploymentTarget:
+    macOS: "27.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: Y5FXS63W8V
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  LetterboxCore:
+    path: Packages/LetterboxCore
+targets:
+  LetterboxMac:
+    type: application
+    platform: macOS
+    sources:
+      - Apps/LetterboxMac
+    dependencies:
+      - package: LetterboxCore
+    settings:
+      base:
+        PRODUCT_NAME: Letterbox
+        PRODUCT_BUNDLE_IDENTIFIER: net.jamesbrooks.letterbox
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Letterbox
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        INFOPLIST_KEY_NSHumanReadableCopyright: ""
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_STRICT_CONCURRENCY: complete
+schemes:
+  LetterboxMac:
+    build:
+      targets:
+        LetterboxMac: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - package: LetterboxCore/LetterboxCoreTests

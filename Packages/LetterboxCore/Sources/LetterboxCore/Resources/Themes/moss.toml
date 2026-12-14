@@ -1,0 +1,26 @@
+# Moss and sage (quiet neutral selection)
+name = "moss"
+
+window = "#191c1a"
+sidebar = "#212622"
+sidebar_selection = "#2e3530"
+sidebar_selection_text = "#e3f0df"
+sidebar_icon = "#9cc795"
+list = "#1b1f1c"
+reader = "#161917"
+toolbar = "#1b1f1c"
+pane_border = "#0c0e0d"
+divider = "#262b27"
+text = "#e4e9e3"
+secondary_text = "#9faa9d"
+group_label = "#909a8e"
+search_field = "#252b26"
+row_selection = "#2e3530"
+row_selection_text = "#f1f7ef"
+row_selection_secondary_text = "#b6c2b3"
+row_corner_radius = 0
+row_inset = 0
+email_background = "#fafbf8"
+avatar = "#3c4a3d"
+accent = "#8fbf88"
+thread_count = "#9faa9d"

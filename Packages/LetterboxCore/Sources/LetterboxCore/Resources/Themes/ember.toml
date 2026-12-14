@@ -1,0 +1,26 @@
+# Warm charcoal and amber
+name = "ember"
+
+window = "#1e1c1a"
+sidebar = "#282522"
+sidebar_selection = "#3a332b"
+sidebar_selection_text = "#ffe2bf"
+sidebar_icon = "#e0a15e"
+list = "#201e1c"
+reader = "#1a1817"
+toolbar = "#201e1c"
+pane_border = "#0e0d0c"
+divider = "#2c2926"
+text = "#ece6df"
+secondary_text = "#aba196"
+group_label = "#9d9387"
+search_field = "#2d2a26"
+row_selection = "#3e3326"
+row_selection_text = "#fff3e4"
+row_selection_secondary_text = "#cdbba5"
+row_corner_radius = 8
+row_inset = 6
+email_background = "#fbf8f4"
+avatar = "#4d4338"
+accent = "#e0954a"
+thread_count = "accent"

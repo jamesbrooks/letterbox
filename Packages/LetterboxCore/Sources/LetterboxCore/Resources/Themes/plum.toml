@@ -1,0 +1,26 @@
+# Plum and rose
+name = "plum"
+
+window = "#1c181e"
+sidebar = "#251f28"
+sidebar_selection = "rgba(222,140,184,0.16)"
+sidebar_selection_text = "#f8d7ea"
+sidebar_icon = "#de9cc3"
+list = "#1e1a20"
+reader = "#18151a"
+toolbar = "#1e1a20"
+pane_border = "#0d0b0e"
+divider = "#2b252d"
+text = "#ece4ee"
+secondary_text = "#ab9fae"
+group_label = "#9c90a0"
+search_field = "#2b242e"
+row_selection = "rgba(222,140,184,0.17)"
+row_selection_text = "#fff0f8"
+row_selection_secondary_text = "#cdb2c4"
+row_corner_radius = 10
+row_inset = 8
+email_background = "#fdf9fb"
+avatar = "#4a3b4e"
+accent = "#de8cb8"
+thread_count = "accent"

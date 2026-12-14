@@ -1,0 +1,121 @@
+import Foundation
+import Testing
+@testable import LetterboxCore
+
+struct ConfigParserTests {
+    static let example = try! String(contentsOf: ConfigFolder.starterURL(for: "config")!, encoding: .utf8)
+
+    @Test func parsesTheFullExample() throws {
+        let config = try ConfigParser.parse(Self.example, platform: .macos)
+
+        #expect(config.theme == "baseline")
+        #expect(config.sync == AppConfig.Sync(recentMessages: 1500, pollMinutes: 5, bodyCacheMB: 200))
+        #expect(config.push == AppConfig.Push(enabled: true, gcpProject: "letterbox-personal"))
+        #expect(config.contacts == AppConfig.Contacts(appleContacts: false, workDirectory: true))
+        #expect(config.accounts.map(\.id) == ["personal", "work"])
+
+        let personal = config.accounts[0]
+        #expect(personal.name == "Personal")
+        #expect(personal.gmail == "me@gmail.com")
+        #expect(personal.notifications)
+        #expect(personal.identities == [AppConfig.Identity(
+            address: "me@example.com", name: "James Brooks", isDefault: true,
+            catchAllDomain: "example.com", sendVia: "purelymail", saveToSent: true
+        )])
+
+        let work = config.accounts[1]
+        #expect(work.gmail == "me@company.example")
+        #expect(work.identities == [AppConfig.Identity(
+            address: "me@company.example", name: "James Brooks", isDefault: true,
+            catchAllDomain: nil, sendVia: "gmail", saveToSent: false
+        )])
+
+        #expect(config.smtp == ["purelymail": AppConfig.SMTPServer(
+            host: "smtp.mailhost.example", port: 465, security: "tls", username: "me@mailhost.example"
+        )])
+        #expect(config.compose.undoSendSeconds == 5)
+        #expect(config.shortcuts == ["archive": "shift+cmd+a"])
+    }
+
+    @Test func emptyFileGivesDefaults() throws {
+        #expect(try ConfigParser.parse("", platform: .macos) == AppConfig())
+    }
+
+    @Test func platformSectionOverridesTopLevelKeys() throws {
+        let text = """
+        theme = "baseline"
+
+        [sync]
+        recent_messages = 1500
+        poll_minutes = 5
+
+        [macos]
+        theme = "slate"
+
+        [macos.sync]
+        poll_minutes = 2
+
+        [ios]
+        theme = "plum"
+        """
+        let mac = try ConfigParser.parse(text, platform: .macos)
+        #expect(mac.theme == "slate")
+        #expect(mac.sync.pollMinutes == 2)
+        #expect(mac.sync.recentMessages == 1500)
+
+        let phone = try ConfigParser.parse(text, platform: .ios)
+        #expect(phone.theme == "plum")
+        #expect(phone.sync.pollMinutes == 5)
+    }
+
+    @Test func syntaxErrorReportsFileAndLine() {
+        let text = """
+        theme = "baseline"
+
+        [sync]
+        poll_minutes = = 5
+        """
+        #expect {
+            try ConfigParser.parse(text, platform: .macos)
+        } throws: { error in
+            let error = error as? ConfigError
+            return error?.file == "config.toml" && error?.line == 4 && error?.problem.isEmpty == false
+        }
+    }
+
+    @Test func wrongTypeReportsKeyAndLine() {
+        let text = """
+        theme = "baseline"
+
+        [sync]
+        recent_messages = 1500
+        poll_minutes = "often"
+        """
+        #expect(throws: ConfigError(file: "config.toml", line: 5, problem: "sync.poll_minutes should be a whole number")) {
+            try ConfigParser.parse(text, platform: .macos)
+        }
+    }
+
+    @Test func wrongTypeInPlatformSectionPointsAtThatLine() {
+        let text = """
+        theme = "baseline"
+
+        [macos]
+        theme = 3
+        """
+        #expect(throws: ConfigError(file: "config.toml", line: 4, problem: "theme should be a string")) {
+            try ConfigParser.parse(text, platform: .macos)
+        }
+    }
+
+    @Test func missingRequiredAccountKeyIsReported() {
+        let text = """
+        [[accounts]]
+        id = "personal"
+        name = "Personal"
+        """
+        #expect(throws: ConfigError(file: "config.toml", line: 1, problem: "accounts.gmail is missing")) {
+            try ConfigParser.parse(text, platform: .macos)
+        }
+    }
+}

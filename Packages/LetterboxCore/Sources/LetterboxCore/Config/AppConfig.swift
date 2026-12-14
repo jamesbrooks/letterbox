@@ -1,0 +1,68 @@
+public enum Platform: String, Sendable {
+    case macos, ios
+
+    public static var current: Platform {
+        #if os(iOS)
+        .ios
+        #else
+        .macos
+        #endif
+    }
+}
+
+public struct AppConfig: Equatable, Sendable {
+    public var theme = "baseline"
+    public var sync = Sync()
+    public var push = Push()
+    public var contacts = Contacts()
+    public var accounts: [Account] = []
+    public var smtp: [String: SMTPServer] = [:]
+    public var compose = Compose()
+    public var shortcuts: [String: String] = [:]
+
+    public init() {}
+
+    public struct Sync: Equatable, Sendable {
+        public var recentMessages = 1500
+        public var pollMinutes = 5
+        public var bodyCacheMB = 200
+    }
+
+    public struct Push: Equatable, Sendable {
+        public var enabled = true
+        public var gcpProject: String?
+    }
+
+    public struct Contacts: Equatable, Sendable {
+        public var appleContacts = false
+        public var workDirectory = true
+    }
+
+    public struct Account: Equatable, Sendable, Identifiable {
+        public var id: String
+        public var name: String
+        public var gmail: String
+        public var notifications = true
+        public var identities: [Identity] = []
+    }
+
+    public struct Identity: Equatable, Sendable {
+        public var address: String
+        public var name: String
+        public var isDefault = false
+        public var catchAllDomain: String?
+        public var sendVia: String
+        public var saveToSent = false
+    }
+
+    public struct SMTPServer: Equatable, Sendable {
+        public var host: String
+        public var port = 465
+        public var security = "tls"
+        public var username: String
+    }
+
+    public struct Compose: Equatable, Sendable {
+        public var undoSendSeconds = 5
+    }
+}
