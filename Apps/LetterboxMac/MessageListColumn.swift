@@ -27,6 +27,7 @@ struct MessageListColumn: View {
                         .font(.system(size: 11))
                         .foregroundStyle(theme.color(.groupLabel))
                 }
+                .allowsHitTesting(false)
                 Spacer(minLength: 10)
                 if mail?.isOffline == true {
                     Text(offlineText)

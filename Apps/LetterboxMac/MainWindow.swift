@@ -107,10 +107,30 @@ struct PaneHeader<Content: View>: View {
             .padding(.trailing, trailing)
             .frame(height: Metrics.headerHeight)
             .frame(maxWidth: .infinity)
+            .background(TitleBarArea())
             .background(background)
+            .zIndex(1)
             .overlay(alignment: .bottom) {
                 theme.color(.divider).frame(height: 1)
             }
+    }
+}
+
+/// Empty header space behaves like the title bar: dragging moves the window and double-clicking does what System Settings asks.
+struct TitleBarArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { TitleBarView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    final class TitleBarView: NSView {
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            guard event.clickCount == 2 else { return window.performDrag(with: event) }
+            switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+            case "Minimize": window.performMiniaturize(nil)
+            case "None": break
+            default: window.performZoom(nil)
+            }
+        }
     }
 }
 

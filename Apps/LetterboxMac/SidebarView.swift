@@ -17,6 +17,8 @@ struct SidebarView: View {
                     .foregroundStyle(theme.color(.secondaryText))
             }
             .frame(height: Metrics.headerHeight)
+            .background(TitleBarArea())
+            .zIndex(1)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
