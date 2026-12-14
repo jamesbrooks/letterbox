@@ -350,6 +350,16 @@ public final class MailCache: Sendable {
         }
     }
 
+    /// Deletes and refetched threads land in one write, so a replaced message (an updated draft) never briefly disappears.
+    public func applyHistory(deleting messageIDs: [String], replacing threads: [GmailThread], for accountID: String) throws {
+        guard !messageIDs.isEmpty || !threads.isEmpty else { return }
+        try writer.write { db in
+            try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).deleteAll(db)
+            for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+            try Self.overlayPending(db, accountID: accountID)
+        }
+    }
+
     private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws {
         let messages = thread.messages ?? []
         let ids = messages.map(\.id)

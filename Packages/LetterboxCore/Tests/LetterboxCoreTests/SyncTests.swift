@@ -1,4 +1,6 @@
 import Foundation
+import GRDB
+import Synchronization
 import Testing
 @testable import LetterboxCore
 
@@ -77,6 +79,26 @@ struct SyncTests {
         #expect(server.requestCount(pathContains: "/threads/") == 2)
         #expect(server.requestCount(pathContains: "/threads/spam") == 0)
         #expect(try cache.historyID(for: "personal") == "1010")
+    }
+
+    @Test func anUpdatedDraftNeverLeavesTheCacheWithoutADraft() async throws {
+        server.seed([message("d1", labels: ["DRAFT"], minutesAgo: 5)], to: email)
+        server.registerDraft(messageID: "d1", in: email)
+        let engine = engine()
+        try await engine.sync()
+        _ = try await client.updateDraft(id: "d-d1", raw: Data("Subject: Edited\r\n\r\nHi".utf8), threadID: nil)
+
+        let draftCounts = Mutex<[Int]>([])
+        let observer = DatabaseRegionObservation(tracking: CachedMessage.all()).start(in: cache.writer, onError: { _ in }) { db in
+            let count = (try? CachedMessage.fetchAll(db).filter { $0.has("DRAFT") }.count) ?? 0
+            draftCounts.withLock { $0.append(count) }
+        }
+        try await engine.sync()
+        observer.cancel()
+
+        #expect(!draftCounts.withLock { $0 }.isEmpty)
+        #expect(draftCounts.withLock { $0 }.allSatisfy { $0 == 1 })
+        #expect(try cache.messages().filter { $0.has("DRAFT") }.map(\.subject) == ["Edited"])
     }
 
     @Test func historyLabelAddedToUncachedMessageFetchesItsThread() async throws {

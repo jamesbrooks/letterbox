@@ -166,7 +166,7 @@ public actor SyncEngine {
 
         let cachedThreads = Set(try cache.threadMessageCounts(for: accountID).keys)
         var affected = Set<String>()
-        var deleted = 0
+        var deleted: [String] = []
         let relevant = { (labels: [String]?) in (labels ?? []).contains(where: Self.windowLabels.contains) }
 
         for record in records {
@@ -176,10 +176,7 @@ public actor SyncEngine {
             for added in record.messagesAdded ?? [] where relevant(added.message.labelIds) || cachedThreads.contains(added.message.threadId) {
                 affected.insert(added.message.threadId)
             }
-            for removed in record.messagesDeleted ?? [] {
-                try cache.deleteMessage(removed.message.id, for: accountID)
-                deleted += 1
-            }
+            deleted += (record.messagesDeleted ?? []).map(\.message.id)
             for change in record.labelsAdded ?? [] {
                 let updated = try cache.updateLabels(messageID: change.message.id, accountID: accountID, adding: change.labelIds, removing: [])
                 if !updated && relevant(change.labelIds) { affected.insert(change.message.threadId) }
@@ -189,15 +186,14 @@ public actor SyncEngine {
             }
         }
 
-        if !affected.isEmpty {
-            try cache.replaceThreads(try await fetchThreads(Array(affected)), for: accountID)
-        }
+        let threads = affected.isEmpty ? [] : try await fetchThreads(Array(affected))
+        try cache.applyHistory(deleting: deleted, replacing: threads, for: accountID)
         if !records.isEmpty {
             try cache.replaceLabels(try await client.labels(), for: accountID)
             try cache.prune(accountID: accountID, limit: limit)
         }
         try cache.setHistoryID(latest, for: accountID)
-        return .incremental(changedThreads: affected.count, deletedMessages: deleted)
+        return .incremental(changedThreads: affected.count, deletedMessages: deleted.count)
     }
 }
 
