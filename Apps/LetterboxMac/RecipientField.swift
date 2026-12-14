@@ -30,7 +30,6 @@ struct RecipientField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 13)
-        field.completionDelay = 0
         field.tokenizingCharacterSet = CharacterSet(charactersIn: ",;")
         field.cell?.wraps = false
         field.cell?.isScrollable = true
@@ -68,11 +67,10 @@ struct RecipientField: NSViewRepresentable {
             self.parent = parent
         }
 
-        func tokenField(_ tokenField: NSTokenField, completionsForSubstring substring: String, indexOfToken tokenIndex: Int, indexOfSelectedItem selectedIndex: UnsafeMutablePointer<Int>?) -> [Any]? {
-            let matches = parent.suggest(substring).map(\.formatted)
-            selectedIndex?.pointee = matches.isEmpty ? -1 : 0
-            return matches
-        }
+        private let popup = CompletionPopup()
+        private var pendingRange: NSRange?
+
+        func tokenField(_ tokenField: NSTokenField, completionsForSubstring substring: String, indexOfToken tokenIndex: Int, indexOfSelectedItem selectedIndex: UnsafeMutablePointer<Int>?) -> [Any]? { nil }
 
         func tokenField(_ tokenField: NSTokenField, representedObjectForEditing editingString: String) -> Any? {
             EmailAddress.parse(editingString).map(AddressToken.init) ?? editingString
@@ -96,10 +94,49 @@ struct RecipientField: NSViewRepresentable {
         /// While typing only finished tokens count; updating SwiftUI on every key cuts the field's editing short.
         func controlTextDidChange(_ notification: Notification) {
             push(notification.object as? NSTokenField, finished: false)
+            updateSuggestions()
         }
 
         func controlTextDidEndEditing(_ notification: Notification) {
+            popup.hide()
             push(notification.object as? NSTokenField, finished: true)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard popup.isVisible else { return false }
+            switch selector {
+            case #selector(NSResponder.moveDown(_:)): popup.move(by: 1)
+            case #selector(NSResponder.moveUp(_:)): popup.move(by: -1)
+            case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertTab(_:)):
+                guard let address = popup.selected else { return false }
+                accept(address)
+            case #selector(NSResponder.cancelOperation(_:)): popup.hide()
+            default: return false
+            }
+            return true
+        }
+
+        private func updateSuggestions() {
+            guard let field, let editor = field.currentEditor() as? NSTextView else { return popup.hide() }
+            let text = editor.string as NSString
+            let caret = editor.selectedRange()
+            guard caret.length == 0 else { return popup.hide() }
+            let separators = CharacterSet(charactersIn: "\u{FFFC},;")
+            var start = caret.location
+            while start > 0, let scalar = Unicode.Scalar(text.character(at: start - 1)), !separators.contains(scalar) { start -= 1 }
+            let range = NSRange(location: start, length: caret.location - start)
+            let typed = text.substring(with: range).trimmingCharacters(in: .whitespaces)
+            guard !typed.isEmpty else { return popup.hide() }
+            pendingRange = range
+            popup.onPick = { [weak self] in self?.accept($0) }
+            popup.show(parent.suggest(typed), below: field)
+        }
+
+        private func accept(_ address: EmailAddress) {
+            popup.hide()
+            guard let field, let editor = field.currentEditor() as? NSTextView, let range = pendingRange else { return }
+            pendingRange = nil
+            editor.insertText(address.formatted + ",", replacementRange: range)
         }
 
         private func push(_ field: NSTokenField?, finished: Bool) {
