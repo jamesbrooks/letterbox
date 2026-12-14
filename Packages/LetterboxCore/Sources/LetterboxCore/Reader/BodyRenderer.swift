@@ -6,6 +6,13 @@ public struct RenderedBody: Sendable, Equatable {
     public var blockedRemoteContent: Bool
     /// True when the sender set backgrounds, so the body keeps its own look on a light card.
     public var isStyled: Bool = false
+    /// Mail with no HTML part, line by line, so the reader can show it without a web view.
+    public var plainText: [PlainTextLine]?
+}
+
+public struct PlainTextLine: Sendable, Equatable {
+    public var text: AttributedString
+    public var isQuote: Bool
 }
 
 /// Theme colours (as CSS) used for mail that sets no colours of its own.
@@ -43,7 +50,20 @@ public enum BodyRenderer {
         if let html, !html.isEmpty {
             return sanitize(html, inlineImages: inlineImages, allowRemote: allowRemote, palette: palette)
         }
-        return RenderedBody(html: wrap(plainTextHTML(text ?? ""), allowRemote: false, styled: false, palette: palette, extraHead: ""), blockedRemoteContent: false)
+        return RenderedBody(html: wrap(plainTextHTML(text ?? ""), allowRemote: false, styled: false, palette: palette, extraHead: ""), blockedRemoteContent: false, plainText: plainTextLines(text ?? ""))
+    }
+
+    public static func plainTextLines(_ text: String) -> [PlainTextLine] {
+        text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").map { line in
+            var attributed = AttributedString(line)
+            for (range, url) in links(in: line) {
+                if let swiftRange = Range(range, in: line), let lower = AttributedString.Index(swiftRange.lowerBound, within: attributed),
+                   let upper = AttributedString.Index(swiftRange.upperBound, within: attributed) {
+                    attributed[lower ..< upper].link = url
+                }
+            }
+            return PlainTextLine(text: attributed, isQuote: line.hasPrefix(">"))
+        }
     }
 
     static let inlineTags: Set<String> = ["span", "mark", "a", "b", "strong", "i", "em", "u", "s", "font", "code", "kbd", "tt", "sub", "sup", "small", "abbr", "cite", "q", "ins", "del", "label"]
@@ -227,16 +247,23 @@ public enum BodyRenderer {
             .replacingOccurrences(of: "\"", with: "&quot;")
     }
 
+    /// Web and mail links in a line of plain text.
+    static func links(in text: String) -> [(NSRange, URL)] {
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
+        return detector.matches(in: text, range: NSRange(location: 0, length: (text as NSString).length)).compactMap { match in
+            guard let url = match.url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+            return (match.range, url)
+        }
+    }
+
     static func linkify(_ text: String) -> String {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return escape(text) }
         let source = text as NSString
         var result = ""
         var location = 0
-        for match in detector.matches(in: text, range: NSRange(location: 0, length: source.length)) {
-            guard let url = match.url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") else { continue }
-            result += escape(source.substring(with: NSRange(location: location, length: match.range.location - location)))
-            result += "<a href=\"\(escape(url.absoluteString))\">\(escape(source.substring(with: match.range)))</a>"
-            location = match.range.location + match.range.length
+        for (range, url) in links(in: text) {
+            result += escape(source.substring(with: NSRange(location: location, length: range.location - location)))
+            result += "<a href=\"\(escape(url.absoluteString))\">\(escape(source.substring(with: range)))</a>"
+            location = range.location + range.length
         }
         return result + escape(source.substring(from: location))
     }

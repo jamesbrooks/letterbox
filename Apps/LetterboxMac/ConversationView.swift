@@ -160,6 +160,8 @@ private struct MessageCard: View {
     @ViewBuilder private func content(_ body: CardBody?) -> some View {
         let height = max(reader.heights[message.messageID] ?? Self.estimatedHeight, 20)
         switch body {
+        case .loaded(let loaded) where loaded.rendered.plainText != nil:
+            PlainTextBody(lines: loaded.rendered.plainText ?? [])
         case .loaded(let loaded):
             let styled = loaded.rendered.isStyled
             Group {
@@ -184,6 +186,34 @@ private struct MessageCard: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
         }
+    }
+}
+
+/// Mail with no HTML part, drawn natively so it needs no web view or WebKit process.
+private struct PlainTextBody: View {
+    @Environment(\.theme) private var theme
+    let lines: [PlainTextLine]
+
+    var body: some View {
+        Text(attributed)
+            .font(.system(size: 14))
+            .lineSpacing(4)
+            .foregroundStyle(theme.color(.text))
+            .tint(theme.color(.accent))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var attributed: AttributedString {
+        var result = AttributedString()
+        for (index, line) in lines.enumerated() {
+            var text = line.text
+            if line.isQuote { text.foregroundColor = theme.color(.secondaryText) }
+            result += text
+            if index + 1 < lines.count { result += AttributedString("\n") }
+        }
+        return result
     }
 }
 

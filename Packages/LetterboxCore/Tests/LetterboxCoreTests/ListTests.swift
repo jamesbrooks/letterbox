@@ -152,6 +152,19 @@ struct SanitizerTests {
         #expect(!rendered.blockedRemoteContent)
     }
 
+    @Test func plainTextMailAlsoComesAsNativeLinesWithLinksAndQuotes() throws {
+        let rendered = BodyRenderer.render(html: nil, text: "See <b>this</b> at https://example.com/a?b=1&c=2\r\n> quoted line\nftp://skip.example", allowRemote: false)
+        let lines = try #require(rendered.plainText)
+        #expect(lines.map { String($0.text.characters) } == ["See <b>this</b> at https://example.com/a?b=1&c=2", "> quoted line", "ftp://skip.example"])
+        #expect(lines.map(\.isQuote) == [false, true, false])
+        let links = lines[0].text.runs.compactMap { run in run.link.map { ($0.absoluteString, String(lines[0].text[run.range].characters)) } }
+        #expect(links.count == 1)
+        #expect(links.first?.0 == "https://example.com/a?b=1&c=2")
+        #expect(links.first?.1 == "https://example.com/a?b=1&c=2")
+        #expect(lines[2].text.runs.allSatisfy { $0.link == nil })
+        #expect(BodyRenderer.render(html: "<p>Hi</p>", text: "Hi", allowRemote: false).plainText == nil)
+    }
+
     let dark = ReaderPalette(text: "rgba(230, 230, 230, 1.0)", secondaryText: "rgba(163, 163, 168, 1.0)", accent: "rgba(10, 132, 255, 1.0)", card: "rgba(255, 255, 255, 1.0)", background: "rgba(30, 30, 30, 1.0)", isDark: true)
 
     @Test func unstyledMailUsesTheThemeOnATransparentBackground() {
