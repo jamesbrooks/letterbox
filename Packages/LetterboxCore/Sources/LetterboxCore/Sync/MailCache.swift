@@ -97,6 +97,7 @@ struct SyncStateRecord: Codable, FetchableRecord, PersistableRecord {
     var accountID: String
     var historyID: String?
     var lastSync: Date?
+    var windowComplete = false
 }
 
 public final class MailCache: Sendable {
@@ -182,6 +183,9 @@ public final class MailCache: Sendable {
                 t.primaryKey("key", .text)
             }
         }
+        migrator.registerMigration("v2-sync-progress") { db in
+            try db.alter(table: "syncState") { t in t.add(column: "windowComplete", .boolean).notNull().defaults(to: false) }
+        }
         return migrator
     }
 
@@ -192,7 +196,25 @@ public final class MailCache: Sendable {
     }
 
     public func setHistoryID(_ historyID: String, for accountID: String, at date: Date = .now) throws {
-        try writer.write { db in try SyncStateRecord(accountID: accountID, historyID: historyID, lastSync: date).save(db) }
+        try writer.write { db in
+            var record = try SyncStateRecord.fetchOne(db, key: accountID) ?? SyncStateRecord(accountID: accountID)
+            record.historyID = historyID
+            record.lastSync = date
+            try record.save(db)
+        }
+    }
+
+    /// Whether the first fill of the recent window has finished; history sync can run before it does.
+    public func isWindowComplete(for accountID: String) throws -> Bool {
+        try writer.read { db in try SyncStateRecord.fetchOne(db, key: accountID)?.windowComplete ?? false }
+    }
+
+    public func setWindowComplete(for accountID: String) throws {
+        try writer.write { db in
+            var record = try SyncStateRecord.fetchOne(db, key: accountID) ?? SyncStateRecord(accountID: accountID)
+            record.windowComplete = true
+            try record.save(db)
+        }
     }
 
     // MARK: Labels
@@ -207,10 +229,12 @@ public final class MailCache: Sendable {
     }
 
     public func labels(for accountID: String) throws -> [GmailLabel] {
-        try writer.read { db in
-            try LabelRecord.filter(Column("accountID") == accountID).fetchAll(db).map {
-                GmailLabel(id: $0.labelID, name: $0.name, type: $0.type, labelListVisibility: $0.visibility)
-            }
+        try writer.read { db in try Self.labels(db, accountID: accountID) }
+    }
+
+    static func labels(_ db: Database, accountID: String) throws -> [GmailLabel] {
+        try LabelRecord.filter(Column("accountID") == accountID).fetchAll(db).map {
+            GmailLabel(id: $0.labelID, name: $0.name, type: $0.type, labelListVisibility: $0.visibility)
         }
     }
 

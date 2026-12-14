@@ -85,11 +85,22 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     private var refreshTokens: [String: String] = [:]
     private var failures: [Failure] = []
     private var log: [URLRequest] = []
+    private var offline = false
+    private var quota: Double?
+    private var spent: [String: [(Date, Double)]] = [:]
+    private var limitErrors = 0
     public var historyPageSize = 500
 
     public init() {}
 
     public var requests: [URLRequest] { lock.withLock { log } }
+
+    /// Makes the server answer 403 rateLimitExceeded once a user spends more than this many quota units in a second, as Gmail does.
+    public func enforceQuota(unitsPerSecond: Double) {
+        lock.withLock { quota = unitsPerSecond }
+    }
+
+    public var rateLimitErrors: Int { lock.withLock { limitErrors } }
 
     public func requestCount(pathContains fragment: String) -> Int {
         requests.filter { $0.url?.path.contains(fragment) == true }.count
@@ -170,8 +181,17 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
 
     // MARK: Transport
 
+    /// When true every request fails as if the Mac were offline.
+    public var isOffline: Bool {
+        get { lock.withLock { offline } }
+        set { lock.withLock { offline = newValue } }
+    }
+
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try lock.withLock { try handle(request) }
+        try lock.withLock {
+            if offline { throw URLError(.notConnectedToInternet) }
+            return try handle(request)
+        }
     }
 
     private func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
@@ -185,6 +205,18 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         if url.host == "oauth2.googleapis.com" { return token(request) }
         guard let email = bearerEmail(request) else { return respond(url, 401, ["error": ["code": 401, "message": "No token"]]) }
         guard let account = accounts[email] else { return respond(url, 401, ["error": ["code": 401, "message": "Unknown account"]]) }
+        if let quota {
+            let now = Date()
+            let cost = GmailQuota.cost(method: request.httpMethod ?? "GET", path: url.path)
+            var window = (spent[email] ?? []).filter { now.timeIntervalSince($0.0) < 1 }
+            if window.reduce(0, { $0 + $1.1 }) + cost > quota {
+                spent[email] = window
+                limitErrors += 1
+                return respond(url, 403, ["error": ["code": 403, "message": "User-rate limit exceeded", "errors": [["reason": "rateLimitExceeded"]]]])
+            }
+            window.append((now, cost))
+            spent[email] = window
+        }
         let path = url.path.replacingOccurrences(of: "/gmail/v1/users/me/", with: "")
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let value = { (name: String) in query.first { $0.name == name }?.value }

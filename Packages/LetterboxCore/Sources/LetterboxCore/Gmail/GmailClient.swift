@@ -38,11 +38,13 @@ public struct GmailClient: Sendable {
     private let transport: any HTTPTransport
     private let tokens: any AccessTokenSource
     private let retry: RetryPolicy
+    public let pacer: RequestPacer
 
-    public init(transport: any HTTPTransport, tokens: any AccessTokenSource, retry: RetryPolicy = RetryPolicy()) {
+    public init(transport: any HTTPTransport, tokens: any AccessTokenSource, retry: RetryPolicy = RetryPolicy(), pacer: RequestPacer? = nil) {
         self.transport = transport
         self.tokens = tokens
         self.retry = retry
+        self.pacer = pacer ?? RequestPacer(sleep: retry.sleep)
     }
 
     public func profile() async throws -> GmailProfile {
@@ -118,12 +120,15 @@ public struct GmailClient: Sendable {
     private func send(_ base: URLRequest) async throws -> Data {
         var attempt = 0
         var refreshedToken = false
+        let cost = GmailQuota.cost(method: base.httpMethod ?? "GET", path: base.url?.path ?? "")
         while true {
             var request = base
             request.setValue("Bearer \(try await tokens.accessToken())", forHTTPHeaderField: "Authorization")
+            try await pacer.acquire(cost)
             let (data, response) = try await transport.send(request)
             switch response.statusCode {
             case 200 ..< 300:
+                await pacer.succeeded()
                 return data
             case 401 where !refreshedToken:
                 refreshedToken = true
@@ -146,10 +151,14 @@ public struct GmailClient: Sendable {
                     throw limited ? GmailError.rateLimited : GmailError.http(status: response.statusCode, message: body?.error.message ?? "")
                 }
                 let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                let delay = retry.delay(attempt: attempt, retryAfter: retryAfter)
+                attempt += 1
+                if limited {
+                    await pacer.rateLimited(retryAfter: retryAfter)
+                    continue
+                }
+                let delay = retry.delay(attempt: attempt - 1, retryAfter: retryAfter)
                 Log.sync.info("Gmail returned \(response.statusCode); retrying in \(delay, format: .fixed(precision: 1)) s")
                 try await retry.sleep(delay)
-                attempt += 1
             }
         }
     }

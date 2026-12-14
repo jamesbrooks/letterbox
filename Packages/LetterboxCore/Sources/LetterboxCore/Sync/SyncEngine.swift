@@ -11,11 +11,12 @@ public actor SyncEngine {
 
     public let accountID: String
     private let client: GmailClient
-    private let cache: MailCache
+    let cache: MailCache
     private var limit: Int
     private let firstPageSize: Int
     private let pageSize: Int
     private let concurrency: Int
+    private var progress: (@Sendable (_ messages: Int, _ limit: Int) -> Void)?
 
     public init(accountID: String, client: GmailClient, cache: MailCache, limit: Int, firstPageSize: Int = 25, pageSize: Int = 100, concurrency: Int = 8) {
         self.accountID = accountID
@@ -31,15 +32,23 @@ public actor SyncEngine {
         self.limit = limit
     }
 
+    /// Reports how far the first fill of the recent window has got.
+    public func setProgressHandler(_ handler: @escaping @Sendable (_ messages: Int, _ limit: Int) -> Void) {
+        progress = handler
+    }
+
     @discardableResult
     public func sync() async throws -> SyncOutcome {
         guard let historyID = try cache.historyID(for: accountID) else { return try await refreshWindow() }
+        let outcome: SyncOutcome
         do {
-            return try await syncHistory(from: historyID)
+            outcome = try await syncHistory(from: historyID)
         } catch GmailError.notFound {
             Log.sync.info("History for \(self.accountID, privacy: .public) expired; refreshing the recent window")
             return try await refreshWindow()
         }
+        guard try cache.isWindowComplete(for: accountID) else { return try await refreshWindow() }
+        return outcome
     }
 
     /// Fetches the newest window of threads without wiping what's cached; used on first run and when history has expired.
@@ -53,17 +62,21 @@ public actor SyncEngine {
 
         let inbox = try await client.threads(labelIDs: ["INBOX"], maxResults: firstPageSize)
         total += try await fetch(inbox.threads ?? [], known: known, counts: &counts, seen: &seen)
+        if try cache.historyID(for: accountID) == nil { try cache.setHistoryID(profile.historyId, for: accountID) }
+        progress?(min(total, limit), limit)
 
         var pageToken: String?
         repeat {
             let page = try await client.threads(query: Self.windowQuery, pageToken: pageToken, maxResults: pageSize)
             total += try await fetch(page.threads ?? [], known: known, counts: &counts, seen: &seen)
+            progress?(min(total, limit), limit)
             pageToken = page.nextPageToken
         } while pageToken != nil && total < limit
 
         try cache.deleteThreads(notIn: seen, for: accountID)
         try cache.prune(accountID: accountID, limit: limit)
         try cache.setHistoryID(profile.historyId, for: accountID)
+        try cache.setWindowComplete(for: accountID)
         Log.sync.info("Refreshed \(seen.count) threads for \(self.accountID, privacy: .public)")
         return .refreshed(threads: seen.count)
     }

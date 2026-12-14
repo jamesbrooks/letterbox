@@ -60,9 +60,9 @@ struct GmailClientTests {
         #expect(profile.emailAddress == "me@example.com")
         #expect(server.requestCount(pathContains: "/profile") == 4)
         #expect(sleeps.delays.count == 3)
-        #expect(sleeps.delays[0] == 7)
-        #expect((2 ... 2.5).contains(sleeps.delays[1]))
-        #expect((4 ... 4.5).contains(sleeps.delays[2]))
+        #expect(abs(sleeps.delays[0] - 7) < 0.05)
+        #expect(abs(sleeps.delays[1] - 2) < 0.05)
+        #expect(abs(sleeps.delays[2] - 4) < 0.05)
     }
 
     @Test func givesUpAfterMaxRetriesAndDoesNotRetryOtherErrors() async throws {
