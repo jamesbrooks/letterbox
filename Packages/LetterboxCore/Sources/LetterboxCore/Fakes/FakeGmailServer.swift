@@ -89,6 +89,11 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     private var quota: Double?
     private var spent: [String: [(Date, Double)]] = [:]
     private var limitErrors = 0
+    private var concurrencyLimit: Int?
+    private var latency: TimeInterval = 0
+    private var inFlight: [String: Int] = [:]
+    private var peak: [String: Int] = [:]
+    private var completed: [(path: String, at: Date)] = []
     public var historyPageSize = 500
     private var watches: [String: String] = [:]
     private var publisher: (@Sendable (_ topic: String, _ data: Data) -> Void)?
@@ -117,6 +122,22 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     }
 
     public var rateLimitErrors: Int { lock.withLock { limitErrors } }
+
+    /// Makes the server answer 429 "Too many concurrent requests for user" past this many requests in flight per user,
+    /// and hold every Gmail request open for `latency` seconds so requests overlap.
+    public func enforceConcurrency(_ limit: Int?, latency: TimeInterval) {
+        lock.withLock {
+            concurrencyLimit = limit
+            self.latency = latency
+        }
+    }
+
+    public func peakInFlight(for email: String) -> Int { lock.withLock { peak[email] ?? 0 } }
+
+    /// When the first successful Gmail request whose path contains `fragment` finished.
+    public func completionTime(pathContains fragment: String) -> Date? {
+        lock.withLock { completed.first { $0.path.contains(fragment) }?.at }
+    }
 
     public func requestCount(pathContains fragment: String) -> Int {
         requests.filter { $0.url?.path.contains(fragment) == true }.count
@@ -212,9 +233,26 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        try lock.withLock {
+        let (email, delay, refused) = lock.withLock { () -> (String?, TimeInterval, Bool) in
+            guard request.url?.host != "oauth2.googleapis.com", let email = bearerEmail(request), latency > 0 || concurrencyLimit != nil else { return (nil, 0, false) }
+            if let concurrencyLimit, inFlight[email, default: 0] >= concurrencyLimit {
+                limitErrors += 1
+                return (nil, 0, true)
+            }
+            inFlight[email, default: 0] += 1
+            peak[email] = max(peak[email] ?? 0, inFlight[email]!)
+            return (email, latency, false)
+        }
+        if refused {
+            return respond(request.url!, 429, ["error": ["code": 429, "message": "Too many concurrent requests for user", "errors": [["reason": "rateLimitExceeded"]]]])
+        }
+        if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+        return try lock.withLock {
+            if let email { inFlight[email, default: 1] -= 1 }
             if offline { throw URLError(.notConnectedToInternet) }
-            return try handle(request)
+            let result = try handle(request)
+            if email != nil, (200 ..< 300).contains(result.1.statusCode) { completed.append((request.url!.path, Date())) }
+            return result
         }
     }
 

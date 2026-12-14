@@ -19,7 +19,7 @@ public actor SyncEngine {
     private var progress: (@Sendable (_ messages: Int, _ limit: Int) -> Void)?
     private var arrivals: [String] = []
 
-    public init(accountID: String, client: GmailClient, cache: MailCache, limit: Int, firstPageSize: Int = 25, pageSize: Int = 100, concurrency: Int = 8) {
+    public init(accountID: String, client: GmailClient, cache: MailCache, limit: Int, firstPageSize: Int = 25, pageSize: Int = 100, concurrency: Int = 4) {
         self.accountID = accountID
         self.client = client
         self.cache = cache
@@ -81,14 +81,15 @@ public actor SyncEngine {
         var total = 0
 
         let inbox = try await client.threads(labelIDs: ["INBOX"], maxResults: firstPageSize)
-        total += try await fetch(inbox.threads ?? [], known: known, counts: &counts, seen: &seen)
+        total += try await fetch(inbox.threads ?? [], using: client, known: known, counts: &counts, seen: &seen)
         if try cache.historyID(for: accountID) == nil { try cache.setHistoryID(profile.historyId, for: accountID) }
         progress?(min(total, limit), limit)
 
+        let fill = client.with(priority: .background)
         var pageToken: String?
         repeat {
-            let page = try await client.threads(query: Self.windowQuery, pageToken: pageToken, maxResults: pageSize)
-            total += try await fetch(page.threads ?? [], known: known, counts: &counts, seen: &seen)
+            let page = try await fill.threads(query: Self.windowQuery, pageToken: pageToken, maxResults: pageSize)
+            total += try await fetch(page.threads ?? [], using: fill, known: known, counts: &counts, seen: &seen)
             progress?(min(total, limit), limit)
             pageToken = page.nextPageToken
         } while pageToken != nil && total < limit
@@ -101,7 +102,7 @@ public actor SyncEngine {
         return .refreshed(threads: seen.count)
     }
 
-    private func fetch(_ threads: [GmailThread], known: [String: String], counts: inout [String: Int], seen: inout Set<String>) async throws -> Int {
+    private func fetch(_ threads: [GmailThread], using client: GmailClient, known: [String: String], counts: inout [String: Int], seen: inout Set<String>) async throws -> Int {
         let fresh = threads.filter { !seen.contains($0.id) }
         var total = 0
         var needed: [String] = []
@@ -113,7 +114,7 @@ public actor SyncEngine {
                 needed.append(thread.id)
             }
         }
-        let fetched = try await fetchThreads(needed)
+        let fetched = try await fetchThreads(needed, using: client)
         try cache.replaceThreads(fetched, for: accountID)
         for thread in fetched {
             counts[thread.id] = thread.messages?.count ?? 0
@@ -122,9 +123,9 @@ public actor SyncEngine {
         return total
     }
 
-    private func fetchThreads(_ ids: [String]) async throws -> [GmailThread] {
+    private func fetchThreads(_ ids: [String], using client: GmailClient? = nil) async throws -> [GmailThread] {
         guard !ids.isEmpty else { return [] }
-        let client = client
+        let client = client ?? self.client
         let fetchOne: @Sendable (String) async throws -> GmailThread = { id in
             do {
                 return try await client.thread(id: id, format: .metadata)

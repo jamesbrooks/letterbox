@@ -59,12 +59,20 @@ public struct GmailClient: Sendable {
     private let tokens: any AccessTokenSource
     private let retry: RetryPolicy
     public let pacer: RequestPacer
+    public private(set) var priority: RequestPriority = .interactive
 
     public init(transport: any HTTPTransport, tokens: any AccessTokenSource, retry: RetryPolicy = RetryPolicy(), pacer: RequestPacer? = nil) {
         self.transport = transport
         self.tokens = tokens
         self.retry = retry
         self.pacer = pacer ?? RequestPacer(sleep: retry.sleep)
+    }
+
+    /// The same client and pacer, queueing its requests at `priority`.
+    public func with(priority: RequestPriority) -> GmailClient {
+        var copy = self
+        copy.priority = priority
+        return copy
     }
 
     public func profile() async throws -> GmailProfile {
@@ -184,17 +192,43 @@ public struct GmailClient: Sendable {
 
     private func send(_ base: URLRequest) async throws -> Data {
         var attempt = 0
+        var limitedAttempts = 0
         var refreshedToken = false
-        let cost = GmailQuota.cost(method: base.httpMethod ?? "GET", path: base.url?.path ?? "")
+        let method = base.httpMethod ?? "GET"
+        let path = base.url?.path ?? ""
+        let cost = GmailQuota.cost(method: method, path: path)
         while true {
             var request = base
             request.setValue("Bearer \(try await tokens.accessToken())", forHTTPHeaderField: "Authorization")
-            try await pacer.acquire(cost)
-            let (data, response) = try await transport.send(request)
-            switch response.statusCode {
-            case 200 ..< 300:
-                await pacer.succeeded()
+            let permit = try await pacer.acquire(cost, priority: priority)
+            let data: Data
+            let response: HTTPURLResponse
+            do {
+                (data, response) = try await transport.send(request)
+            } catch {
+                await pacer.failed(permit)
+                throw error
+            }
+            if (200 ..< 300).contains(response.statusCode) {
+                await pacer.succeeded(permit)
                 return data
+            }
+            let body = try? JSONDecoder().decode(GmailErrorBody.self, from: data)
+            let reasons = body?.error.errors?.compactMap(\.reason) ?? []
+            let message = body?.error.message ?? ""
+            let limited = response.statusCode == 429
+                || (response.statusCode == 403 && reasons.contains { $0 == "rateLimitExceeded" || $0 == "userRateLimitExceeded" })
+            if limited {
+                let kind: RateLimitKind = message.localizedCaseInsensitiveContains("concurrent") ? .concurrency : .rate
+                let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                Log.sync.info("Gmail \(response.statusCode) \(reasons.joined(separator: ","), privacy: .public) on \(GmailQuota.operation(method: method, path: path), privacy: .public): \(message, privacy: .public)")
+                await pacer.rateLimited(permit, kind: kind, retryAfter: retryAfter)
+                limitedAttempts += 1
+                guard limitedAttempts <= retry.maxRetries else { throw GmailError.rateLimited }
+                continue
+            }
+            await pacer.failed(permit)
+            switch response.statusCode {
             case 401 where !refreshedToken:
                 refreshedToken = true
                 await tokens.invalidate()
@@ -203,27 +237,20 @@ public struct GmailClient: Sendable {
                 throw AuthError.signInRequired
             case 404:
                 throw GmailError.notFound
-            default:
-                let body = try? JSONDecoder().decode(GmailErrorBody.self, from: data)
-                let reasons = body?.error.errors?.compactMap(\.reason) ?? []
-                let limited = response.statusCode == 429
-                    || (response.statusCode == 403 && reasons.contains { $0 == "rateLimitExceeded" || $0 == "userRateLimitExceeded" })
-                let transient = limited || [500, 502, 503, 504].contains(response.statusCode)
-                guard transient else {
-                    throw GmailError.http(status: response.statusCode, message: body?.error.message ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode))
-                }
+            case 500, 502, 503, 504:
                 guard attempt < retry.maxRetries else {
-                    throw limited ? GmailError.rateLimited : GmailError.http(status: response.statusCode, message: body?.error.message ?? "")
+                    throw GmailError.http(status: response.statusCode, message: message)
                 }
                 let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                let delay = retry.delay(attempt: attempt, retryAfter: retryAfter)
                 attempt += 1
-                if limited {
-                    await pacer.rateLimited(retryAfter: retryAfter)
-                    continue
-                }
-                let delay = retry.delay(attempt: attempt - 1, retryAfter: retryAfter)
                 Log.sync.info("Gmail returned \(response.statusCode); retrying in \(delay, format: .fixed(precision: 1)) s")
                 try await retry.sleep(delay)
+            default:
+                if response.statusCode == 403 || response.statusCode == 429 {
+                    Log.sync.info("Gmail \(response.statusCode) \(reasons.joined(separator: ","), privacy: .public) on \(GmailQuota.operation(method: method, path: path), privacy: .public): \(message, privacy: .public)")
+                }
+                throw GmailError.http(status: response.statusCode, message: message.isEmpty ? HTTPURLResponse.localizedString(forStatusCode: response.statusCode) : message)
             }
         }
     }

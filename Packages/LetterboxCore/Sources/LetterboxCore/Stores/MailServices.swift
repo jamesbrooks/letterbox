@@ -58,7 +58,7 @@ public final class MailServices: Sendable {
     func service(for accountID: String, limit: Int) -> AccountService {
         state.withLock { services in
             if let existing = services[accountID] { return existing }
-            let pacing = isDemo ? RequestPacer.Settings(unitsPerSecond: 1_000_000, burst: 1_000_000) : RequestPacer.Settings()
+            let pacing = isDemo ? RequestPacer.Settings(unitsPerSecond: 1_000_000, burst: 1_000_000, maxInFlight: 16) : RequestPacer.Settings()
             let service = AccountService(accountID: accountID, oauth: oauth, tokenStore: tokenStore, transport: transport, cache: cache, limit: limit, pacing: pacing)
             services[accountID] = service
             return service
