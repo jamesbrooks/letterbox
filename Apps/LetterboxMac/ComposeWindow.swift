@@ -268,7 +268,6 @@ struct ComposeView: View {
                 Spacer()
             }
         }
-        .padding(.horizontal, 16)
     }
 
     private func accountName(_ id: String) -> String {
@@ -338,14 +337,16 @@ private struct FieldRow<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(alignment: .center, spacing: 6) {
             Text(label)
                 .foregroundStyle(theme.color(.secondaryText))
-                .frame(width: 58, alignment: .trailing)
+                .fixedSize()
             content
         }
-        .frame(minHeight: 30)
+        .padding(.trailing, 16)
+        .frame(minHeight: 38)
         .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
+        .padding(.leading, 20)
     }
 }
 
@@ -393,7 +394,7 @@ private struct FormattingBar: View {
             FormatButton(systemImage: "photo", label: "Insert Image…", active: false, action: insertImage)
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .frame(height: 32)
         .foregroundStyle(theme.color(.secondaryText))
         .disabled(!editor.isReady)

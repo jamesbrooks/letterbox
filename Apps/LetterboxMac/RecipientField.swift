@@ -25,7 +25,7 @@ struct RecipientField: NSViewRepresentable {
         let field = NSTokenField()
         context.coordinator.field = field
         field.delegate = context.coordinator
-        field.tokenStyle = .rounded
+        field.tokenStyle = .squared
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -86,10 +86,33 @@ struct RecipientField: NSViewRepresentable {
         }
 
         func tokenField(_ tokenField: NSTokenField, styleForRepresentedObject representedObject: Any) -> NSTokenField.TokenStyle {
-            representedObject is AddressToken ? .rounded : .none
+            representedObject is AddressToken ? .squared : .none
         }
 
-        func tokenField(_ tokenField: NSTokenField, hasMenuForRepresentedObject representedObject: Any) -> Bool { false }
+        func tokenField(_ tokenField: NSTokenField, hasMenuForRepresentedObject representedObject: Any) -> Bool {
+            representedObject is AddressToken
+        }
+
+        func tokenField(_ tokenField: NSTokenField, menuForRepresentedObject representedObject: Any) -> NSMenu? {
+            guard let token = representedObject as? AddressToken else { return nil }
+            let menu = NSMenu()
+            let header = NSMenuItem(title: token.address.address, action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
+            menu.addItem(.separator())
+            menu.addItem(MenuAction("Copy Address") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(token.address.formatted, forType: .string)
+            })
+            menu.addItem(MenuAction("Remove Address") { [weak self] in self?.remove(token) })
+            return menu
+        }
+
+        private func remove(_ token: AddressToken) {
+            guard let field else { return }
+            field.objectValue = (field.objectValue as? [Any] ?? []).filter { ($0 as? AddressToken) !== token }
+            push(field, finished: true)
+        }
 
         /// While typing only finished tokens count; updating SwiftUI on every key cuts the field's editing short.
         func controlTextDidChange(_ notification: Notification) {
@@ -150,4 +173,19 @@ struct RecipientField: NSViewRepresentable {
             parent.onChange()
         }
     }
+}
+
+/// A menu item that runs a closure.
+private final class MenuAction: NSMenuItem {
+    private let handler: () -> Void
+
+    init(_ title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError() }
+
+    @objc private func run() { handler() }
 }
