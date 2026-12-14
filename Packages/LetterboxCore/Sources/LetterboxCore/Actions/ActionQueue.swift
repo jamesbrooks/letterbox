@@ -212,6 +212,17 @@ public actor ActionQueue {
             if !action.addLabels.isEmpty && !action.messageIDs.isEmpty {
                 try await client.batchModify(messageIDs: action.messageIDs, adding: action.addLabels, removing: [])
             }
+        case .trashMessages:
+            for message in action.messageIDs {
+                try await ignoringMissing { try await client.trashMessage(id: message) }
+            }
+        case .untrashMessages:
+            for message in action.messageIDs {
+                try await ignoringMissing { try await client.untrashMessage(id: message) }
+            }
+            if !action.addLabels.isEmpty {
+                try await client.batchModify(messageIDs: action.messageIDs, adding: action.addLabels, removing: [])
+            }
         }
     }
 

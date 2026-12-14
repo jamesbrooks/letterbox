@@ -18,6 +18,7 @@ public struct AppConfig: Equatable, Sendable {
     public var accounts: [Account] = []
     public var smtp: [String: SMTPServer] = [:]
     public var compose = Compose()
+    public var reader = Reader()
     public var shortcuts = Shortcuts()
 
     public init() {}
@@ -64,5 +65,9 @@ public struct AppConfig: Equatable, Sendable {
 
     public struct Compose: Equatable, Sendable {
         public var undoSendSeconds = 5
+    }
+
+    public struct Reader: Equatable, Sendable {
+        public var newestFirst = false
     }
 }

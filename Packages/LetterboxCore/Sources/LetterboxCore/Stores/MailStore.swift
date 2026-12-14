@@ -362,6 +362,22 @@ public final class MailStore {
         }
     }
 
+    /// Moves one message of a conversation to Bin; the rest of the conversation stays where it is.
+    @discardableResult
+    public func deleteMessage(_ message: CachedMessage) async -> ActionReceipt? {
+        guard let services else { return nil }
+        let target = ActionTarget(accountID: message.accountID, threadID: message.threadID, newestMessageID: message.messageID, messages: [message])
+        do {
+            let receipt = try await services.actions.enqueue(.deleteMessage(message.messageID), targets: [target])
+            if let receipt { applyInMemory(receipt.effects) }
+            return receipt
+        } catch {
+            Log.sync.error("Couldn't delete a message: \(error.localizedDescription, privacy: .public)")
+            notice = "Couldn't delete the message: \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     /// Reverses a receipt and returns the receipt that redoes it.
     public func undo(_ receipt: ActionReceipt) async -> ActionReceipt? {
         guard let services else { return nil }

@@ -45,7 +45,7 @@ struct ReaderColumn: View {
             }
             Group {
                 if let reader, reader.conversation != nil {
-                    ConversationView(reader: reader)
+                    ConversationView(reader: reader, model: model)
                 } else {
                     EmptyState(title: "No Message Selected", detail: "")
                 }
@@ -54,8 +54,6 @@ struct ReaderColumn: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let mail, mail.listSelection.count > 1 {
                     SelectionBar(count: mail.listSelection.count, archiveShortcut: shortcut(.archive)) { model?.archive() }
-                } else if let shown = reader?.shown, shown.has("DRAFT") {
-                    DraftBar { model?.editDraft(shown) }
                 }
             }
         }
@@ -88,7 +86,7 @@ extension ReaderColumn {
     }
 }
 
-private struct DraftBar: View {
+struct DraftBar: View {
     @Environment(\.theme) private var theme
     let edit: () -> Void
 
@@ -108,10 +106,9 @@ private struct DraftBar: View {
             .buttonStyle(.plain)
             .help("Open this draft in a compose window")
         }
-        .padding(.horizontal, 28)
-        .frame(height: 36)
-        .background(theme.color(.toolbar), ignoresSafeAreaEdges: [])
-        .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 7))
     }
 }
 

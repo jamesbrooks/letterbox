@@ -4,11 +4,13 @@ import GRDB
 public enum MailAction: Sendable, Equatable {
     case archive, delete, markRead, markUnread, flag, unflag
     case move(to: String, from: String?)
+    /// Moves one message of a conversation to Bin, leaving the rest.
+    case deleteMessage(String)
 
     public var name: String {
         switch self {
         case .archive: "Archive"
-        case .delete: "Delete"
+        case .delete, .deleteMessage: "Delete"
         case .markRead: "Mark as Read"
         case .markUnread: "Mark as Unread"
         case .flag: "Flag"
@@ -20,7 +22,7 @@ public enum MailAction: Sendable, Equatable {
     /// Whether the action can take a conversation out of the current list.
     var removesFromList: Bool {
         switch self {
-        case .archive, .delete, .move: true
+        case .archive, .delete, .move, .deleteMessage: true
         default: false
         }
     }
@@ -62,7 +64,7 @@ public struct PendingAction: Codable, Sendable, Equatable, FetchableRecord, Muta
     public static let databaseTableName = "pendingAction"
 
     enum Operation: String, Codable, Sendable {
-        case threadModify, messageModify, trash, untrash
+        case threadModify, messageModify, trash, untrash, trashMessages, untrashMessages
     }
 
     public internal(set) var id: Int64?
@@ -101,6 +103,12 @@ public struct PendingAction: Codable, Sendable, Equatable, FetchableRecord, Muta
         case .untrash:
             base.operation = .trash
             base.addLabels = []
+            return [base]
+        case .trashMessages:
+            base.operation = .untrashMessages
+            return [base]
+        case .untrashMessages:
+            base.operation = .trashMessages
             return [base]
         case .threadModify, .messageModify:
             let groups = Dictionary(grouping: changes) { [$0.added, $0.removed] }
@@ -141,6 +149,12 @@ public struct PendingAction: Codable, Sendable, Equatable, FetchableRecord, Muta
                 operation = .trash
                 messageIDs += messages.filter { $0.has("INBOX") }.map(\.messageID)
                 messages.forEach { change($0, adding: ["TRASH"]) }
+            case .deleteMessage(let id):
+                operation = .trashMessages
+                guard let message = messages.first(where: { $0.messageID == id }) else { continue }
+                messageIDs.append(id)
+                if message.has("INBOX") { add = ["INBOX"] }
+                change(message, adding: ["TRASH"])
             case .move(let to, let from):
                 operation = .threadModify
                 add = [to]
@@ -162,6 +176,11 @@ public struct PendingAction: Codable, Sendable, Equatable, FetchableRecord, Muta
         }
         guard !changes.isEmpty else { return nil }
         if operation == .messageModify { messageIDs = changes.map(\.messageID) }
+        if operation == .trashMessages {
+            messageIDs = changes.map(\.messageID)
+            // The inverse restores Inbox in case Gmail took it away; nothing is added when trashing.
+            return PendingAction(accountID: accountID, operation: operation, threadIDs: threads.map(\.target.threadID), messageIDs: messageIDs, addLabels: add, removeLabels: [], changes: changes, name: action.name)
+        }
         let threadIDs = threads.map(\.target.threadID)
         return PendingAction(accountID: accountID, operation: operation, threadIDs: threadIDs, messageIDs: messageIDs, addLabels: add, removeLabels: remove, changes: changes, name: action.name)
     }

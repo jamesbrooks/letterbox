@@ -34,6 +34,7 @@ struct ConfigParserTests {
             host: "smtp.mailhost.example", port: 465, security: "tls", username: "me@mailhost.example"
         )])
         #expect(config.compose.undoSendSeconds == 5)
+        #expect(config.reader.newestFirst == false)
         #expect(config.shortcuts[.archive] == Shortcut(key: .character("a"), modifiers: [.shift, .command]))
         #expect(config.shortcuts.problems.isEmpty)
     }
@@ -67,6 +68,19 @@ struct ConfigParserTests {
         let phone = try ConfigParser.parse(text, platform: .ios)
         #expect(phone.theme == "plum")
         #expect(phone.sync.pollMinutes == 5)
+    }
+
+    @Test func readerOrderCanBeOverriddenPerPlatform() throws {
+        let text = """
+        [reader]
+        newest_first = false
+
+        [macos.reader]
+        newest_first = true
+        """
+        #expect(try ConfigParser.parse(text, platform: .macos).reader.newestFirst)
+        #expect(try ConfigParser.parse(text, platform: .ios).reader.newestFirst == false)
+        #expect(try ConfigParser.parse("[reader]\nnewest_first = true", platform: .ios).reader.newestFirst)
     }
 
     @Test func syntaxErrorReportsFileAndLine() {

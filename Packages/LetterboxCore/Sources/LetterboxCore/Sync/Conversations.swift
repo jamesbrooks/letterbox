@@ -30,6 +30,8 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var isUnread: Bool
     public var isFlagged = false
     public var sender: String
+    /// The oldest unread message, captured before opening marks the thread read.
+    public var firstUnreadMessageID: String?
 
     public var id: String { "\(accountID)/\(threadID)" }
     public var date: Date { message.date }
@@ -60,7 +62,8 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 count: max(counted.count, 1),
                 isUnread: messages.contains { $0.isUnread },
                 isFlagged: messages.contains { $0.has("STARRED") },
-                sender: sender
+                sender: sender,
+                firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID
             )
         }
         .sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }

@@ -3,66 +3,193 @@ import LetterboxCore
 import SwiftUI
 import WebKit
 
+/// Mail's conversation stack: every message as a card, bodies and web views only near the visible area.
 struct ConversationView: View {
     @Environment(\.theme) private var theme
     let reader: ReaderStore
-    @State private var bodyHeight: CGFloat = 0
+    let model: AppModel?
+    @State private var visible: Set<String> = []
+    @State private var hovered: String?
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var offset: CGFloat = 0
+    /// The card a thread opened at, held in place while heights settle until the reader scrolls.
+    @State private var pinned: String?
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if let shown = reader.shown {
-                    MessageHeader(message: shown)
-                        .padding(.bottom, 16)
-                        .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
-                    if !reader.earlier.isEmpty {
-                        FoldedMessages(messages: reader.earlier, reader: reader)
-                            .padding(.top, 10)
-                    }
-                    if reader.body?.rendered.blockedRemoteContent == true {
-                        RemoteImagesBar(reader: reader, sender: shown.fromAddress)
-                            .padding(.top, 12)
-                    }
-                    messageBody
-                        .padding(.top, 16)
-                    if let attachments = reader.body?.attachments, !attachments.isEmpty {
-                        AttachmentStrip(attachments: attachments, reader: reader)
-                            .padding(.top, 14)
-                    }
-                    if !reader.later.isEmpty {
-                        FoldedMessages(messages: reader.later, reader: reader)
-                            .padding(.top, 10)
-                    }
-                }
-            }
-            .padding(EdgeInsets(top: 22, leading: 28, bottom: 22, trailing: 28))
-            .frame(maxWidth: .infinity, alignment: .topLeading)
+        switch reader.presentation {
+        case .mailStack: stack
         }
     }
 
-    @ViewBuilder private var messageBody: some View {
-        if let body = reader.body {
-            let styled = body.rendered.isStyled
-            MessageWebView(html: body.rendered.html, height: $bodyHeight)
-                .frame(height: max(bodyHeight, 20))
-                .frame(maxWidth: styled ? 680 : .infinity)
-                .background(styled ? theme.color(.emailBackground) : .clear)
-                .clipShape(RoundedRectangle(cornerRadius: styled ? 8 : 0))
-                .frame(maxWidth: .infinity, alignment: styled ? .center : .leading)
-        } else if let error = reader.error {
+    private var stack: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                if reader.messages.count > 1 {
+                    Text("\(reader.messages.count) Messages")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(theme.color(.secondaryText))
+                        .id("header")
+                }
+                ForEach(reader.messages, id: \.messageID) { message in
+                    MessageCard(
+                        message: message,
+                        reader: reader,
+                        model: model,
+                        isLive: live.contains(message.messageID),
+                        isFocused: reader.messages.count > 1 && reader.focusedID == message.messageID,
+                        showsActions: hovered == message.messageID || (hovered == nil && reader.focusedID == message.messageID)
+                    )
+                    .id(message.messageID)
+                    .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+                        if isVisible { visible.insert(message.messageID) } else { visible.remove(message.messageID) }
+                    }
+                    .onHover { inside in
+                        if inside { hovered = message.messageID } else if hovered == message.messageID { hovered = nil }
+                    }
+                }
+            }
+            .scrollTargetLayout()
+            .padding(EdgeInsets(top: 18, leading: 22, bottom: 22, trailing: 22))
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .scrollPosition($position)
+        .clipped()
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in offset = y }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting || phase == .decelerating { pinned = nil }
+        }
+        .task(id: reader.scrollRequest) {
+            guard let request = reader.scrollRequest else { return }
+            visible = []
+            pinned = request.messageID
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled else { return }
+            position.scrollTo(id: request.messageID, anchor: .top)
+        }
+        .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
+        .onChange(of: reader.conversation?.id) { _, _ in hovered = nil }
+    }
+
+    /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
+    private func keepPlace(old: [String: Double], new: [String: Double]) {
+        if let pinned {
+            position.scrollTo(id: pinned, anchor: .top)
+            return
+        }
+        let ids = reader.messages.map(\.messageID)
+        guard let firstVisible = ids.firstIndex(where: visible.contains) else { return }
+        var delta = 0.0
+        for id in ids[..<firstVisible] {
+            guard let height = new[id], height != old[id] else { continue }
+            delta += height - (old[id] ?? MessageCard.estimatedHeight)
+        }
+        if abs(delta) >= 1 { position.scrollTo(y: offset + delta) }
+    }
+
+    /// Cards that hold a web view: those on screen plus one either side, so scrolling never meets an empty card.
+    private var live: Set<String> {
+        let ids = reader.messages.map(\.messageID)
+        var result = visible
+        for (index, id) in ids.enumerated() where visible.contains(id) {
+            if index > 0 { result.insert(ids[index - 1]) }
+            if index + 1 < ids.count { result.insert(ids[index + 1]) }
+        }
+        if visible.isEmpty, let target = reader.scrollRequest?.messageID ?? reader.focusedID { result.insert(target) }
+        return result
+    }
+}
+
+private struct MessageCard: View {
+    @Environment(\.theme) private var theme
+    let message: CachedMessage
+    let reader: ReaderStore
+    let model: AppModel?
+    let isLive: Bool
+    let isFocused: Bool
+    let showsActions: Bool
+    @State private var showsDetails = false
+    static let estimatedHeight = 120.0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails)
+                .onChange(of: showsDetails) { _, shown in if shown { reader.loadDetails(for: message) } }
+            if message.has("DRAFT") {
+                DraftBar { model?.editDraft(message) }
+                    .padding(.top, 12)
+            }
+            let body = reader.bodies[message.messageID]
+            if body?.loaded?.rendered.blockedRemoteContent == true {
+                RemoteImagesBar(reader: reader, message: message)
+                    .padding(.top, 12)
+            }
+            content(body)
+                .padding(.top, 14)
+            if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
+                AttachmentStrip(attachments: attachments, message: message, reader: reader)
+                    .padding(.top, 12)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isFocused ? theme.color(.accent).opacity(0.7) : theme.color(.divider), lineWidth: isFocused ? 1.5 : 1))
+        .overlay(alignment: .topTrailing) {
+            if showsActions { actionBar.padding(.trailing, 16).offset(y: -15) }
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { reader.focus(message) })
+        .onAppear { reader.requestBody(message) }
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 0) {
+            IconButton(systemImage: "trash", label: "Delete This Message") { model?.deleteMessage(message) }
+            IconButton(systemImage: "arrowshape.turn.up.left", label: "Reply") { model?.compose(.reply, to: message) }
+            IconButton(systemImage: "arrowshape.turn.up.left.2", label: "Reply All") { model?.compose(.replyAll, to: message) }
+            IconButton(systemImage: "arrowshape.turn.up.right", label: "Forward") { model?.compose(.forward, to: message) }
+        }
+        .foregroundStyle(theme.color(.secondaryText))
+        .padding(.horizontal, 4)
+        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.color(.divider)))
+        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+    }
+
+    @ViewBuilder private func content(_ body: CardBody?) -> some View {
+        let height = max(reader.heights[message.messageID] ?? Self.estimatedHeight, 20)
+        switch body {
+        case .loaded(let loaded):
+            let styled = loaded.rendered.isStyled
+            Group {
+                if isLive {
+                    MessageWebView(html: loaded.rendered.html, messageID: message.messageID, reader: reader)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(height: height)
+            .frame(maxWidth: styled ? 680 : .infinity)
+            .background(styled ? theme.color(.emailBackground) : .clear)
+            .clipShape(RoundedRectangle(cornerRadius: styled ? 8 : 0))
+            .frame(maxWidth: .infinity, alignment: styled ? .center : .leading)
+        case .failed(let error):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Couldn't load this message").fontWeight(.semibold)
                 Text(error).foregroundStyle(theme.color(.secondaryText))
             }
-        } else if reader.isLoading {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity)
+        case .loading, nil:
+            ProgressView().controlSize(.small)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
         }
     }
 }
 
-private struct MessageHeader: View {
+private struct CardHeader: View {
     @Environment(\.theme) private var theme
     let message: CachedMessage
+    let details: MessageDetails?
+    @Binding var showsDetails: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -73,15 +200,40 @@ private struct MessageHeader: View {
                     .textSelection(.enabled)
                 Text(message.subject.isEmpty ? "(No Subject)" : message.subject)
                     .textSelection(.enabled)
-                Text(recipients)
+                if let details {
+                    VStack(alignment: .leading, spacing: 2) {
+                        line("From", details.from.map { [$0] } ?? [])
+                        line("To", details.to)
+                        line("Cc", details.cc)
+                        line("Bcc", details.bcc)
+                        line("Reply-To", details.replyTo)
+                        Text("Date: \(details.date.formatted(date: .complete, time: .standard))")
+                    }
                     .foregroundStyle(theme.color(.secondaryText))
-                    .lineLimit(2)
                     .textSelection(.enabled)
+                } else {
+                    Text(recipients)
+                        .foregroundStyle(theme.color(.secondaryText))
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
             }
             Spacer(minLength: 8)
-            Text(message.date.formatted(date: .abbreviated, time: .shortened))
-                .font(.system(size: 12))
-                .foregroundStyle(theme.color(.secondaryText))
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.secondaryText))
+                Button(showsDetails ? "Hide" : "Details") { showsDetails.toggle() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.accent))
+            }
+        }
+    }
+
+    @ViewBuilder private func line(_ name: String, _ addresses: [EmailAddress]) -> some View {
+        if !addresses.isEmpty {
+            Text("\(name): " + addresses.map { address in address.name.map { "\($0) <\(address.address)>" } ?? address.address }.joined(separator: ", "))
         }
     }
 
@@ -111,46 +263,10 @@ private struct Avatar: View {
     }
 }
 
-private struct FoldedMessages: View {
-    @Environment(\.theme) private var theme
-    let messages: [CachedMessage]
-    let reader: ReaderStore
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                ForEach(messages) { message in
-                    Button { reader.unfold(message) } label: {
-                        HStack(spacing: 10) {
-                            Avatar(name: message.from?.displayName ?? "?", size: 24)
-                            Text(message.from?.displayName ?? "Unknown Sender")
-                                .fontWeight(.semibold)
-                                .lineLimit(1)
-                                .layoutPriority(1)
-                            Text(message.snippet)
-                                .foregroundStyle(theme.color(.secondaryText))
-                                .lineLimit(1)
-                            Spacer(minLength: 8)
-                            Text(message.date.formatted(date: .abbreviated, time: .shortened))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(theme.color(.secondaryText))
-                        }
-                        .padding(.vertical, 7)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
-                }
-            }
-        }
-        .frame(maxHeight: min(CGFloat(messages.count) * 39, 160))
-    }
-}
-
 private struct RemoteImagesBar: View {
     @Environment(\.theme) private var theme
     let reader: ReaderStore
-    let sender: String
+    let message: CachedMessage
 
     var body: some View {
         HStack(spacing: 10) {
@@ -159,10 +275,10 @@ private struct RemoteImagesBar: View {
             Text("Remote images are blocked.")
                 .foregroundStyle(theme.color(.secondaryText))
             Spacer(minLength: 0)
-            Button("Load Images") { reader.allowImages(.message) }
-            if !sender.isEmpty {
-                Button("Always Load from Sender") { reader.allowImages(.sender) }
-                    .help("Always load images in mail from \(sender)")
+            Button("Load Images") { reader.allowImages(.message, for: message) }
+            if !message.fromAddress.isEmpty {
+                Button("Always Load from Sender") { reader.allowImages(.sender, for: message) }
+                    .help("Always load images in mail from \(message.fromAddress)")
             }
         }
         .controlSize(.small)
@@ -174,6 +290,7 @@ private struct RemoteImagesBar: View {
 private struct AttachmentStrip: View {
     @Environment(\.theme) private var theme
     let attachments: [AttachmentInfo]
+    let message: CachedMessage
     let reader: ReaderStore
 
     var body: some View {
@@ -182,7 +299,7 @@ private struct AttachmentStrip: View {
                 ForEach(attachments, id: \.self) { attachment in
                     Button {
                         Task {
-                            if let url = try? await reader.download(attachment) { NSWorkspace.shared.open(url) }
+                            if let url = try? await reader.download(attachment, of: message) { NSWorkspace.shared.open(url) }
                         }
                     } label: {
                         HStack(spacing: 6) {
@@ -205,49 +322,90 @@ private struct AttachmentStrip: View {
     }
 }
 
-/// The single reader web view: no JavaScript in pages, no persistent storage, links open in the browser, sized to its content.
-struct MessageWebView: NSViewRepresentable {
-    let html: String
-    @Binding var height: CGFloat
+/// A few reader web views shared by every card: a card takes one while near the screen and gives it back after.
+@MainActor
+final class ReaderWebViewPool {
+    static let shared = ReaderWebViewPool()
+    private var idle: [ReaderWebView] = []
+    private let maxIdle = 1
+    private(set) var inUse = 0
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
-
-    func makeNSView(context: Context) -> ReaderWebView {
+    private lazy var configuration: WKWebViewConfiguration = {
         let configuration = WKWebViewConfiguration()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.websiteDataStore = .nonPersistent()
         configuration.suppressesIncrementalRendering = true
-        let webView = ReaderWebView(frame: .zero, configuration: configuration)
+        return configuration
+    }()
+
+    func take() -> ReaderWebView {
+        inUse += 1
+        if let view = idle.popLast() { return view }
+        let view = ReaderWebView(frame: .zero, configuration: configuration)
+        view.setValue(false, forKey: "drawsBackground")
+        view.underPageBackgroundColor = .clear
+        return view
+    }
+
+    func give(_ view: ReaderWebView) {
+        inUse -= 1
+        view.stopLoading()
+        view.navigationDelegate = nil
+        view.onWidthChange = nil
+        view.removeFromSuperview()
+        guard idle.count < maxIdle else { return }
+        view.loadHTMLString("", baseURL: nil)
+        idle.append(view)
+    }
+}
+
+/// One card's body: no JavaScript in pages, no persistent storage, links open in the browser, sized to its content.
+struct MessageWebView: NSViewRepresentable {
+    let html: String
+    let messageID: String
+    let reader: ReaderStore
+
+    func makeCoordinator() -> Coordinator { Coordinator(messageID: messageID, reader: reader) }
+
+    func makeNSView(context: Context) -> NSView {
+        let slot = NSView()
+        let webView = ReaderWebViewPool.shared.take()
+        webView.frame = slot.bounds
+        webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = context.coordinator
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.underPageBackgroundColor = .clear
         webView.onWidthChange = { [weak coordinator = context.coordinator, weak webView] in
             guard let webView else { return }
             coordinator?.measure(webView)
         }
-        return webView
+        slot.addSubview(webView)
+        context.coordinator.webView = webView
+        return slot
     }
 
-    func updateNSView(_ webView: ReaderWebView, context: Context) {
-        context.coordinator.height = $height
-        guard context.coordinator.loadedHTML != html else { return }
-        context.coordinator.loadedHTML = html
+    func updateNSView(_ slot: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.messageID = messageID
+        guard coordinator.loadedHTML != html, let webView = coordinator.webView else { return }
+        coordinator.loadedHTML = html
         webView.loadHTMLString(html, baseURL: nil)
     }
 
-    static func dismantleNSView(_ webView: ReaderWebView, coordinator: Coordinator) {
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-        webView.onWidthChange = nil
+    static func dismantleNSView(_ slot: NSView, coordinator: Coordinator) {
+        guard let webView = coordinator.webView else { return }
+        coordinator.webView = nil
+        ReaderWebViewPool.shared.give(webView)
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate {
         var loadedHTML: String?
-        var height: Binding<CGFloat>
+        var messageID: String
+        weak var webView: ReaderWebView?
+        let reader: ReaderStore
 
-        init(height: Binding<CGFloat>) {
-            self.height = height
+        init(messageID: String, reader: ReaderStore) {
+            self.messageID = messageID
+            self.reader = reader
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -263,11 +421,11 @@ struct MessageWebView: NSViewRepresentable {
         }
 
         func measure(_ webView: WKWebView) {
+            let id = messageID
             Task { @MainActor in
-                let value = try? await webView.callAsyncJavaScript("return document.documentElement.scrollHeight", contentWorld: .defaultClient)
-                guard let number = value as? NSNumber else { return }
-                let measured = ceil(CGFloat(truncating: number))
-                if abs(measured - height.wrappedValue) >= 1 { height.wrappedValue = measured }
+                let value = try? await webView.callAsyncJavaScript("return document.documentElement.getBoundingClientRect().height", contentWorld: .defaultClient)
+                guard let number = value as? NSNumber, self.messageID == id else { return }
+                reader.setHeight(ceil(Double(truncating: number)), for: id)
             }
         }
     }

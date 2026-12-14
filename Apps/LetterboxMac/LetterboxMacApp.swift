@@ -23,6 +23,7 @@ struct LetterboxMacApp: App {
                     configStore.start()
                     let model = AppModel.make(config: configStore.config)
                     model.reader.palette = configStore.theme.readerPalette
+                    model.reader.newestFirst = configStore.config.reader.newestFirst
                     model.theme = configStore.theme
                     model.shortcuts = configStore.config.shortcuts
                     self.model = model
@@ -31,6 +32,7 @@ struct LetterboxMacApp: App {
                     model?.mail.apply(config)
                     model?.shortcuts = config.shortcuts
                     model?.config = config
+                    model?.reader.newestFirst = config.reader.newestFirst
                 }
                 .onChange(of: configStore.theme) { _, theme in
                     model?.reader.palette = theme.readerPalette

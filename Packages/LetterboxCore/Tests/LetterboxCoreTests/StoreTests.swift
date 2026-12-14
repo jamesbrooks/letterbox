@@ -112,7 +112,7 @@ struct StoreTests {
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
-    @Test func readerFoldsEarlierMessagesAndShowsTheNewest() async throws {
+    @Test func readerShowsEveryMessageOfTheThread() async throws {
         server.add(FakeGmailServer.Message(id: "r1", threadID: "rt", labelIDs: ["INBOX"], subject: "Thread", date: .now.addingTimeInterval(-60)), to: "me@example.com")
         server.add(FakeGmailServer.Message(id: "r2", threadID: "rt", labelIDs: ["INBOX"], subject: "Re: Thread", date: .now), to: "me@example.com")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
@@ -120,11 +120,10 @@ struct StoreTests {
         let conversation = try #require(Conversation.build(from: try services.cache.messages(), labelID: "INBOX").first { $0.threadID == "rt" })
         let reader = ReaderStore(loader: services.bodyLoader)
         reader.show(conversation)
-        #expect(await waitUntil { reader.body != nil })
-        #expect(reader.shown?.messageID == "r2")
-        #expect(reader.earlier.map(\.messageID) == ["r1"])
-        reader.unfold(reader.earlier[0])
-        #expect(await waitUntil { reader.body != nil && reader.shown?.messageID == "r1" })
-        #expect(reader.later.map(\.messageID) == ["r2"])
+        #expect(await waitUntil { reader.messages.count == 2 })
+        #expect(reader.messages.map(\.messageID) == ["r1", "r2"])
+        #expect(reader.focused?.messageID == "r2")
+        reader.requestBody(reader.messages[0])
+        #expect(await waitUntil { reader.bodies["r1"]?.loaded != nil })
     }
 }

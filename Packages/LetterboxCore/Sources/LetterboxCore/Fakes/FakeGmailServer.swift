@@ -404,6 +404,14 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
                 }
             }
             return respond(url, 200, GmailThread(id: parts[1], historyId: String(accounts[email]!.historyID), snippet: nil, messages: nil))
+        case ("messages", 3, "trash"), ("messages", 3, "untrash"):
+            guard accounts[email]!.messages[parts[1]] != nil else { return notFound(url) }
+            if parts[2] == "trash" {
+                changeLabelsLocked(parts[1], in: email, adding: ["TRASH"], removing: [])
+            } else {
+                changeLabelsLocked(parts[1], in: email, adding: [], removing: ["TRASH"])
+            }
+            return respond(url, 200, ["id": parts[1]])
         case ("messages", 2, "batchModify"):
             for id in body?.ids ?? [] {
                 changeLabelsLocked(id, in: email, adding: body?.addLabelIds ?? [], removing: body?.removeLabelIds ?? [])

@@ -4,6 +4,29 @@ public enum ImageAllowance: Sendable {
     case message, sender
 }
 
+/// The addresses Details shows; Bcc and Reply-To aren't cached, so they're fetched when Details opens.
+public struct MessageDetails: Sendable, Equatable {
+    public var from: EmailAddress?
+    public var to: [EmailAddress]
+    public var cc: [EmailAddress]
+    public var bcc: [EmailAddress]
+    public var replyTo: [EmailAddress]
+    public var date: Date
+
+    public init(from: EmailAddress?, to: [EmailAddress], cc: [EmailAddress], bcc: [EmailAddress] = [], replyTo: [EmailAddress] = [], date: Date) {
+        self.from = from
+        self.to = to
+        self.cc = cc
+        self.bcc = bcc
+        self.replyTo = replyTo
+        self.date = date
+    }
+
+    public init(cached message: CachedMessage) {
+        self.init(from: message.from, to: message.to, cc: message.cc, date: message.date)
+    }
+}
+
 public struct LoadedBody: Sendable, Equatable {
     public var rendered: RenderedBody
     public var attachments: [AttachmentInfo]
@@ -43,6 +66,19 @@ public struct BodyLoader: Sendable {
         case .message: "message:\(message.accountID)/\(message.messageID)"
         case .sender: "sender:\(message.fromAddress.lowercased())"
         }
+    }
+
+    @concurrent public func details(of message: CachedMessage) async throws -> MessageDetails {
+        guard let client = clients(message.accountID) else { throw AuthError.signInRequired }
+        let headers = try await client.detailHeaders(messageID: message.messageID).payload
+        return MessageDetails(
+            from: EmailAddress.parseList(headers?.header("From")).first ?? message.from,
+            to: EmailAddress.parseList(headers?.header("To")),
+            cc: EmailAddress.parseList(headers?.header("Cc")),
+            bcc: EmailAddress.parseList(headers?.header("Bcc")),
+            replyTo: EmailAddress.parseList(headers?.header("Reply-To")),
+            date: message.date
+        )
     }
 
     /// The stored body (fetching it if needed), unrendered, for quoting in a reply or forward.

@@ -105,6 +105,17 @@ public enum DemoMail {
             ])
             add("flight", labels: ["INBOX", "STARRED", "Label_3"], from: "Harbour Air <bookings@harbourair.example>", subject: "Your booking is confirmed", minutesAgo: 4 * day, text: "Perth to Melbourne, 19 December. Check in opens 24 hours before.\n\nBooking reference: QX7F2L\nManage your booking at https://harbourair.example/manage")
             add("club", labels: ["INBOX"], from: "Chess Club Committee <committee@club.example>", subject: "Minutes from the November meeting", minutesAgo: 12 * day, text: "Attached are the minutes and the 2027 calendar draft.", attachments: [FakeGmailServer.Attachment(filename: "minutes.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%minutes\n".utf8))])
+            let lines = ["Measured the bench again; it's 2.4 m, not 2.6.", "Tiles arrived but two boxes are the wrong grey.", "Can you check the quote from the plumber?",
+                         "Sparky is booked for Tuesday morning.", "I think we keep the old window and just reseal it.", "Paint samples are on the fence, have a look tonight.",
+                         "Bin hire is $310 for a week; worth it?", "Found the receipt for the oven, it's still under warranty."]
+            for number in 0 ..< 50 {
+                let fromSam = number % 2 == 0
+                let paragraphs = (0 ... number % 4).map { lines[($0 + number) % lines.count] }
+                add("reno\(number)", thread: "reno", labels: fromSam ? (number >= 46 ? ["INBOX", "UNREAD"] : ["INBOX"]) : ["SENT"],
+                    from: fromSam ? "Sam Lee <sam@example.net>" : mine, to: fromSam ? nil : "Sam Lee <sam@example.net>",
+                    subject: number == 0 ? "Kitchen renovation" : "Re: Kitchen renovation", minutesAgo: Double(50 - number) * 170 + 15,
+                    text: "Message \(number + 1) of the renovation thread.\n\n" + paragraphs.joined(separator: "\n\n") + "\n\n\(fromSam ? "Sam" : "James")")
+            }
             add("draft", labels: ["DRAFT"], from: mine, to: "Sam Lee <sam@example.net>", subject: "Weekend ride?", minutesAgo: 30, text: "Keen for a ride on Saturday morning?")
             if let alias {
                 add("alias", labels: ["INBOX", "UNREAD"], from: "Parcel Shop <orders@parcels.example>", to: "Undisclosed recipients:;", subject: "Your parcel is on its way", minutesAgo: 45, text: "Order 4471 left the warehouse today. Reply to this email if anything looks wrong.")
@@ -113,6 +124,13 @@ public enum DemoMail {
         } else {
             add("pr1", thread: "pr", from: "Priya Shah <priya@studio.example>", subject: "[Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 300, text: "Priya Shah opened pull request #9964.")
             add("pr2", thread: "pr", from: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 120, text: "Looks good, one question about the CSV header.")
+            add("pr2b", thread: "pr", from: "Repo <notifications@repo.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 90, html: """
+            <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f6f8fa;font-family:-apple-system,sans-serif"><tr><td style="padding:20px">
+            <table width="100%" style="background:#ffffff;border:1px solid #d0d7de;border-radius:6px"><tr><td style="padding:16px">
+            <p style="margin:0 0 8px;color:#1f2328"><b>CI</b> finished checks for <b>#9964</b></p>
+            <p style="margin:0;color:#1a7f37">&#10003; 214 passed</p><p style="margin:0;color:#cf222e">&#10007; 0 failed</p>
+            </td></tr></table><p style="color:#59636e;font-size:12px">You are receiving this because you are subscribed to this thread.</p></td></tr></table>
+            """)
             add("pr3", thread: "pr", labels: ["SENT"], from: mine, to: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 60, text: "The header is fixed now; see the second commit.")
             add("pr4", thread: "pr", labels: ["INBOX", "UNREAD"], from: "Priya Shah <priya@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 12, html: "<p>Priya Shah updated pull request <b>#9964</b> and dropped the duplicate rows.</p><blockquote>The header is fixed now; see the second commit.</blockquote>")
             add("tasks", labels: ["INBOX", "UNREAD"], from: "Taskboard <noreply@taskboard.example>", subject: "Monday: tasks due soon 1, tasks assigned 1", minutesAgo: 24, text: "Hi James, here is your daily update. Server OS upgrade is due today.")

@@ -60,14 +60,14 @@ extension ShortcutAction {
 }
 
 extension AppModel {
-    /// The message a reply or forward answers: the one shown in the reader, else the conversation's newest.
+    /// The message a reply or forward answers: the reader's focused card, else the conversation's newest.
     var replyTarget: CachedMessage? {
         guard let focused = mail.focusedConversation else { return nil }
-        if reader.conversation?.id == focused.id, let shown = reader.shown { return shown }
+        if reader.conversation?.id == focused.id, let card = reader.focused { return card }
         return focused.message
     }
 
-    func compose(_ kind: ComposeKind) {
+    func compose(_ kind: ComposeKind, to message: CachedMessage? = nil) {
         guard let services = mail.services else { return }
         let factory = services.composeFactory(accounts: config.accounts)
         if kind == .new {
@@ -78,7 +78,7 @@ extension AppModel {
             openCompose(draft)
             return
         }
-        guard let message = replyTarget else { return }
+        guard let message = message ?? replyTarget else { return }
         Task {
             do {
                 let draft = try await factory.respond(kind, to: message)

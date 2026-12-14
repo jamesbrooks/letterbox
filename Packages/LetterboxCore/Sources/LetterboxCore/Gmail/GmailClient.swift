@@ -120,6 +120,12 @@ public struct GmailClient: Sendable {
         return try await get("messages/\(messageID)", [URLQueryItem(name: "format", value: "metadata")] + names.map { URLQueryItem(name: "metadataHeaders", value: $0) })
     }
 
+    /// The headers the reader's Details shows, including Bcc on mail James sent.
+    public func detailHeaders(messageID: String) async throws -> GmailMessage {
+        let names = ["From", "To", "Cc", "Bcc", "Reply-To", "Date"]
+        return try await get("messages/\(messageID)", [URLQueryItem(name: "format", value: "metadata")] + names.map { URLQueryItem(name: "metadataHeaders", value: $0) })
+    }
+
     /// The message's RFC 822 bytes.
     public func rawMessage(id: String) async throws -> Data {
         let message = try await message(id: id, format: .raw)
@@ -164,6 +170,14 @@ public struct GmailClient: Sendable {
     }
 
     /// Changes labels on up to 1,000 messages per request.
+    public func trashMessage(id: String) async throws {
+        _ = try await send(post("messages/\(id)/trash", nil as ModifyRequest?))
+    }
+
+    public func untrashMessage(id: String) async throws {
+        _ = try await send(post("messages/\(id)/untrash", nil as ModifyRequest?))
+    }
+
     public func batchModify(messageIDs: [String], adding: [String], removing: [String]) async throws {
         for start in stride(from: 0, to: messageIDs.count, by: 1000) {
             let ids = Array(messageIDs[start ..< min(start + 1000, messageIDs.count)])

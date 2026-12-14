@@ -18,20 +18,32 @@ extension AppModel {
     func toggleFlag() { run(mail.selectionIsFlagged ? "Unflag" : "Flag") { await self.mail.toggleFlag() } }
     func toggleRead() { run(mail.selectionIsUnread ? "Mark as Read" : "Mark as Unread") { await self.mail.toggleRead() } }
 
+    /// Bins one card's message; undo and redo put the card back or take it out again.
+    func deleteMessage(_ message: CachedMessage) {
+        let step = Task { @MainActor in
+            let receipt = await self.mail.deleteMessage(message)
+            if receipt != nil { self.reader.remove(messageID: message.messageID) }
+            return receipt
+        }
+        register(step, name: "Delete") { $0.reader.reload() }
+    }
+
     func move(to label: GmailLabel, accountID: String) {
         run("Move") { await self.mail.move(to: label, accountID: accountID) }
     }
 
     /// Undo must register its redo while it runs, so each step registers the next as a task that resolves later.
-    private func register(_ step: Task<ActionReceipt?, Never>, name: String) {
+    private func register(_ step: Task<ActionReceipt?, Never>, name: String, after: @escaping @MainActor (AppModel) -> Void = { _ in }) {
         guard let undoManager else { return }
         undoManager.registerUndo(withTarget: self) { model in
             MainActor.assumeIsolated {
                 let next = Task { @MainActor in
                     guard let receipt = await step.value else { return nil as ActionReceipt? }
-                    return await model.mail.undo(receipt)
+                    let redo = await model.mail.undo(receipt)
+                    after(model)
+                    return redo
                 }
-                model.register(next, name: name)
+                model.register(next, name: name, after: after)
             }
         }
         undoManager.setActionName(name)

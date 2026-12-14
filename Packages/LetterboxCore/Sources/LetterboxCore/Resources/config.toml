@@ -49,6 +49,9 @@ username = "me@mailhost.example"
 [compose]
 undo_send_seconds = 5
 
+[reader]
+newest_first = false        # conversations list their oldest message first, like Mail
+
 [shortcuts]
 archive = "shift+cmd+a"
 
