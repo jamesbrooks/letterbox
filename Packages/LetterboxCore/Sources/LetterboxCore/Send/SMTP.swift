@@ -46,6 +46,7 @@ public protocol SMTPTransport: Sendable {
 /// A small SMTP client on Network.framework: implicit TLS, AUTH PLAIN or LOGIN, one connection per send.
 public struct NetworkSMTPTransport: SMTPTransport {
     let timeout: TimeInterval
+    let quitTimeout: TimeInterval
     /// Replaces the system's certificate check; only tests set it, to trust the fake server's own certificate.
     let trust: (@Sendable (SecTrust) -> Bool)?
 
@@ -53,8 +54,9 @@ public struct NetworkSMTPTransport: SMTPTransport {
         self.init(timeout: timeout, trust: nil)
     }
 
-    init(timeout: TimeInterval, trust: (@Sendable (SecTrust) -> Bool)?) {
+    init(timeout: TimeInterval, quitTimeout: TimeInterval = 5, trust: (@Sendable (SecTrust) -> Bool)?) {
         self.timeout = timeout
+        self.quitTimeout = quitTimeout
         self.trust = trust
     }
 
@@ -66,7 +68,7 @@ public struct NetworkSMTPTransport: SMTPTransport {
             throw SMTPError.rejected("port \(server.port) isn't valid")
         }
         let connection = NWConnection(host: NWEndpoint.Host(server.host), port: port, using: parameters())
-        let session = SMTPSession(connection: connection)
+        let session = SMTPSession(connection: connection, quitTimeout: quitTimeout)
         let progress = Locked(SMTPSession.Progress())
         let timeout = timeout
         defer { connection.cancel() }
@@ -129,10 +131,12 @@ final class SMTPSession: @unchecked Sendable {
     }
 
     private let connection: NWConnection
+    private let quitTimeout: TimeInterval
     private var buffer = Data()
 
-    init(connection: NWConnection) {
+    init(connection: NWConnection, quitTimeout: TimeInterval) {
         self.connection = connection
+        self.quitTimeout = quitTimeout
     }
 
     func run(_ envelope: SMTPEnvelope, username: String, password: String, progress: Locked<Progress>) async throws {
@@ -149,7 +153,19 @@ final class SMTPSession: @unchecked Sendable {
         try await write(Self.dotStuffed(envelope.data))
         try expect(await reply(), 250, progress)
         progress.withLock { $0.accepted = true }
-        _ = try? await send("QUIT")
+        await quit()
+    }
+
+    /// The message is already accepted, so QUIT gets only a short wait before the connection is dropped.
+    private func quit() async {
+        let quitTimeout = quitTimeout
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { _ = try? await self.send("QUIT") }
+            group.addTask { try? await Task.sleep(for: .seconds(quitTimeout)) }
+            await group.next()
+            connection.cancel()
+            group.cancelAll()
+        }
     }
 
     private func authenticate(_ mechanisms: Set<String>, username: String, password: String, _ progress: Locked<Progress>) async throws {

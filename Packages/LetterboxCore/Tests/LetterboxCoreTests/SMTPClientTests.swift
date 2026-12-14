@@ -119,6 +119,17 @@ struct SMTPClientTests {
         #expect(smtp.transactions.count == 1)
     }
 
+    @Test func unansweredQuitDoesNotHoldAnAcceptedSend() async throws {
+        let smtp = TestTLS.server()
+        smtp.ignoresQuit = true
+        let port = try await smtp.start()
+        defer { smtp.stop() }
+        let started = Date()
+        try await TestTLS.transport(timeout: 30, quitTimeout: 0.5).send(envelope(), server: config(port), password: "secret")
+        #expect(Date().timeIntervalSince(started) < 5)
+        #expect(smtp.transactions.count == 1)
+    }
+
     @Test func untrustedCertificateIsRefused() async throws {
         let smtp = TestTLS.server()
         let port = try await smtp.start()

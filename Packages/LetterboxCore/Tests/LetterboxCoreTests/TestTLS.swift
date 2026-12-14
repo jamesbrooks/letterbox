@@ -61,8 +61,8 @@ enum TestTLS {
         return chain?.first.map { SecCertificateCopyData($0) as Data } == certificate
     }
 
-    static func transport(timeout: TimeInterval = 10) -> NetworkSMTPTransport {
-        NetworkSMTPTransport(timeout: timeout, trust: trust)
+    static func transport(timeout: TimeInterval = 10, quitTimeout: TimeInterval = 5) -> NetworkSMTPTransport {
+        NetworkSMTPTransport(timeout: timeout, quitTimeout: quitTimeout, trust: trust)
     }
 
     static func server(mechanisms: [String] = ["LOGIN", "PLAIN"]) -> FakeSMTPServer {

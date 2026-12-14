@@ -23,6 +23,7 @@ public final class FakeSMTPServer: @unchecked Sendable {
     private var usedMechanisms: [String] = []
     private var silent = false
     private var longGreeting = false
+    private var quitIgnored = false
     public let username: String
     public let password: String
     public let ownedDomains: Set<String>
@@ -52,6 +53,12 @@ public final class FakeSMTPServer: @unchecked Sendable {
     public var multiLineGreeting: Bool {
         get { lock.withLock { longGreeting } }
         set { lock.withLock { longGreeting = newValue } }
+    }
+
+    /// Never answer QUIT, leaving the connection open.
+    public var ignoresQuit: Bool {
+        get { lock.withLock { quitIgnored } }
+        set { lock.withLock { quitIgnored = newValue } }
     }
 
     fileprivate func usedMechanism(_ name: String) { lock.withLock { usedMechanisms.append(name) } }
@@ -241,6 +248,7 @@ public final class FakeSMTPServer: @unchecked Sendable {
                 stage = .data
                 reply("354 End data with <CR><LF>.<CR><LF>")
             } else if upper == "QUIT" {
+                guard !server.ignoresQuit else { return }
                 reply("221 2.0.0 Bye", close: true)
             } else if upper == "RSET" || upper == "NOOP" {
                 reply("250 2.0.0 Ok")
