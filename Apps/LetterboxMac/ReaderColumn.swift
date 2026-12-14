@@ -67,6 +67,7 @@ struct ReaderColumn: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
                 .focused($searchFocused)
+                .accessibilityIdentifier("searchField")
                 .disabled(mail?.isConfigured != true)
                 .onChange(of: searchFocused) { _, focused in model?.isSearchFocused = focused }
                 .onChange(of: model?.searchRequests) { _, _ in searchFocused = true }

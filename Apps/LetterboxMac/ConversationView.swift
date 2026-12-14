@@ -53,6 +53,8 @@ struct ConversationView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollPosition($position)
+        .accessibilityIdentifier("reader")
+        .accessibilityLabel(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
         .clipped()
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in offset = y }
         .onScrollPhaseChange { _, phase in

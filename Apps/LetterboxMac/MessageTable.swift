@@ -36,6 +36,7 @@ struct MessageTable: NSViewRepresentable {
         table.allowsMultipleSelection = true
         table.menu = context.coordinator.contextMenu
         table.focusRingType = .none
+        table.setAccessibilityIdentifier("messageList")
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("message"))
         column.resizingMask = .autoresizingMask
         table.addTableColumn(column)

@@ -48,6 +48,18 @@ targets:
         ENABLE_HARDENED_RUNTIME: YES
         CODE_SIGN_ENTITLEMENTS: Apps/LetterboxMac/Letterbox.entitlements
         SWIFT_STRICT_CONCURRENCY: complete
+  LetterboxMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - Apps/LetterboxMacUITests
+    dependencies:
+      - target: LetterboxMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: net.jamesbrooks.letterbox.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LetterboxMac
 schemes:
   LetterboxMac:
     build:
@@ -59,3 +71,4 @@ schemes:
       config: Debug
       targets:
         - package: LetterboxCore/LetterboxCoreTests
+        - LetterboxMacUITests

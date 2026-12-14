@@ -22,6 +22,7 @@ struct MessageListColumn: View {
                     Text(mail?.title ?? "Inbox")
                         .font(.system(size: 14, weight: .bold))
                         .lineLimit(1)
+                        .accessibilityIdentifier("mailboxTitle")
                     Text(countLine)
                         .font(.system(size: 11))
                         .foregroundStyle(theme.color(.groupLabel))

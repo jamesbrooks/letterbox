@@ -5,12 +5,14 @@ import SwiftUI
 
 @main
 struct LetterboxMacApp: App {
-    @State private var configStore = ConfigStore()
+    @State private var configStore = ConfigStore(folder: .launch)
     @State private var model: AppModel?
     @AppStorage(UIStateKey.sidebarCollapsed) private var sidebarCollapsed = false
 
     init() {
         Log.ui.info("Launching")
+        // Letterbox opens no documents, so stray arguments mustn't stop the main window opening.
+        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": false])
         Notifier.shared.install()
     }
 
@@ -146,4 +148,16 @@ enum UIStateKey {
 
 struct ListFocusRequest: Equatable {
     var token = 0
+}
+
+extension ConfigFolder {
+    /// Debug builds read `LETTERBOX_CONFIG_FOLDER` so UI tests run on a known config; a path argument would be opened as a document.
+    static var launch: ConfigFolder {
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["LETTERBOX_CONFIG_FOLDER"], !path.isEmpty {
+            return ConfigFolder(root: URL(filePath: path, directoryHint: .isDirectory))
+        }
+        #endif
+        return .iCloud
+    }
 }

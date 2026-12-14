@@ -263,6 +263,7 @@ struct ComposeView: View {
                     Text(store.draft.from.formatted)
                 }
                 .menuStyle(.borderlessButton)
+                .accessibilityIdentifier("composeFrom")
                 .fixedSize()
                 Spacer()
             }
