@@ -5,6 +5,7 @@ import SwiftUI
 
 @main
 struct LetterboxMacApp: App {
+    @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
     @State private var configStore = ConfigStore(folder: .launch)
     @State private var model: AppModel?
     @AppStorage(UIStateKey.sidebarCollapsed) private var sidebarCollapsed = false
@@ -22,6 +23,7 @@ struct LetterboxMacApp: App {
                 .environment(configStore)
                 .environment(\.theme, configStore.theme)
                 .task {
+                    guard model == nil else { return }
                     configStore.start()
                     let model = AppModel.make(config: configStore.config)
                     model.reader.palette = configStore.theme.readerPalette
@@ -50,6 +52,11 @@ struct LetterboxMacApp: App {
             SettingsView(model: model, configStore: configStore)
         }
     }
+}
+
+/// Closing the main window leaves Letterbox running in the Dock, as Mail does.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 @MainActor
