@@ -203,6 +203,15 @@ struct SanitizerTests {
         }
     }
 
+    @Test func mailThatPinsThePageToTheWindowHeightStillGrowsToItsContent() throws {
+        let html = "<html><head><style>html, body, .document { height: 100% !important; }</style></head><body><div class=\"document\">Hi</div></body></html>"
+        let rendered = BodyRenderer.sanitize(html, allowRemote: false).html
+        let senderRule = try #require(rendered.range(of: "height: 100% !important"))
+        let override = try #require(rendered.range(of: ":root,:root>body{height:auto!important;min-height:0!important}"))
+        #expect(senderRule.upperBound < override.lowerBound)
+        #expect(BodyRenderer.render(html: nil, text: "Hi", allowRemote: false).html.contains(":root,:root>body{height:auto!important"))
+    }
+
     @Test func appleMailReplyWithBlackSpansRendersDarkWithThemeText() {
         let html = #"<html><body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Sounds good.<br><div><span style="color: rgb(0, 0, 0);">James</span><br><span style="caret-color: rgb(0, 0, 0); color: rgb(0, 0, 0);">Good Dog</span></div></body></html>"#
         let rendered = BodyRenderer.sanitize(html, allowRemote: false, palette: dark)

@@ -282,7 +282,7 @@ public enum BodyRenderer {
         <meta name="color-scheme" content="\(scheme)">\
         <style>img{max-width:100%;height:auto}.lb-plain{white-space:pre-wrap}.lb-quote{color:#6e6e73}\
         blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:2px solid #d2d2d7;color:#424245}\(base)</style>\
-        \(extraHead)</head><body>\(body)</body></html>
+        \(extraHead)<style>:root,:root>body{height:auto!important;min-height:0!important}</style></head><body>\(body)</body></html>
         """
     }
 }
