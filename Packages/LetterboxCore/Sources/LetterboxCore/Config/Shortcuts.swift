@@ -86,6 +86,11 @@ public struct Shortcut: Hashable, Sendable, CustomStringConvertible {
         self.modifiers = modifiers
     }
 
+    var normalised: Shortcut {
+        guard case .character(let character) = key else { return self }
+        return Shortcut(key: .character(Character(character.lowercased())), modifiers: modifiers)
+    }
+
     /// Menu-style text such as ⇧⌘A.
     public var description: String {
         var text = ""
@@ -124,6 +129,12 @@ public struct Shortcuts: Equatable, Sendable {
 
     public subscript(action: ShortcutAction) -> Shortcut {
         overrides[action] ?? action.defaultShortcut
+    }
+
+    /// The action a key press triggers, if any; letters match regardless of case.
+    public func action(for pressed: Shortcut) -> ShortcutAction? {
+        let normalised = pressed.normalised
+        return ShortcutAction.allCases.first { self[$0].normalised == normalised }
     }
 
     init(raw: [String: Any], error: (String, String) -> ConfigError) {

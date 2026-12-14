@@ -51,6 +51,7 @@ final class AppModel {
     var searchRequests = 0
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let keyMonitor = KeyMonitor()
 
     private init(services: MailServices?) {
         mail = MailStore(services: services)
@@ -76,6 +77,7 @@ final class AppModel {
         mail.notifier = { Notifier.shared.post($0) }
         Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }
         mail.apply(config)
+        keyMonitor.install(for: self)
         if mail.isConfigured { Notifier.shared.requestAuthorization() }
         observeDockBadge()
         let center = NSWorkspace.shared.notificationCenter

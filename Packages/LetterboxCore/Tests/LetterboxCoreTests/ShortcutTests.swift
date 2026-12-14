@@ -66,4 +66,16 @@ struct ShortcutTests {
         #expect(try ConfigParser.parse(text, platform: .macos).shortcuts[.archive].description == "⌘E")
         #expect(try ConfigParser.parse(text, platform: .ios).shortcuts[.archive].description == "⌃⌘A")
     }
+
+    @Test func keyPressesFindTheirActionWhateverTheLetterCase() {
+        var shortcuts = Shortcuts()
+        #expect(shortcuts.action(for: Shortcut(key: .character("A"), modifiers: [.shift, .command])) == .archive)
+        #expect(shortcuts.action(for: Shortcut(key: .character("a"), modifiers: [.shift, .command])) == .archive)
+        #expect(shortcuts.action(for: Shortcut(key: .delete, modifiers: [])) == .delete)
+        #expect(shortcuts.action(for: Shortcut(key: .character("r"), modifiers: [.command])) == .reply)
+        #expect(shortcuts.action(for: Shortcut(key: .character("a"), modifiers: [.command])) == nil)
+        shortcuts = Shortcuts(raw: ["archive": "ctrl+cmd+a"]) { key, problem in ConfigError(file: "config.toml", line: nil, problem: problem) }
+        #expect(shortcuts.action(for: Shortcut(key: .character("a"), modifiers: [.control, .command])) == .archive)
+        #expect(shortcuts.action(for: Shortcut(key: .character("a"), modifiers: [.shift, .command])) == nil)
+    }
 }

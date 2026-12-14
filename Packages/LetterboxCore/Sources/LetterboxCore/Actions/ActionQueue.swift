@@ -62,7 +62,10 @@ public actor ActionQueue {
             }
             return items
         }
-        guard !items.isEmpty else { return nil }
+        guard !items.isEmpty else {
+            Log.sync.info("\(action.name, privacy: .public) changed nothing for \(targets.count) conversations")
+            return nil
+        }
         Log.sync.info("Queued \(action.name, privacy: .public) for \(targets.count) conversations")
         kick()
         return ActionReceipt(name: action.name, items: items, effects: Self.effects(items))

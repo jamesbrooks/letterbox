@@ -322,8 +322,12 @@ public final class MailStore {
     @discardableResult
     public func perform(_ action: MailAction, on ids: [String]? = nil) async -> ActionReceipt? {
         guard let services else { return nil }
-        let conversations = (ids ?? listSelection.ordered(in: rowIDs)).compactMap { conversationsByID[$0] }
-        guard !conversations.isEmpty else { return nil }
+        let wanted = ids ?? listSelection.ordered(in: rowIDs)
+        let conversations = wanted.compactMap { conversationsByID[$0] }
+        guard !conversations.isEmpty else {
+            Log.sync.info("\(action.name, privacy: .public) skipped: none of \(wanted.count) selected conversations is in the list")
+            return nil
+        }
         let targets = conversations.map { conversation in
             ActionTarget(conversation, messages: labelMessages.filter { $0.accountID == conversation.accountID && $0.threadID == conversation.threadID })
         }
