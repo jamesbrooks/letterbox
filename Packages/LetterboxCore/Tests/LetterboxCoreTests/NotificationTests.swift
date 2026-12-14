@@ -164,7 +164,7 @@ final class NotificationStoreTests {
         server.add(FakeGmailServer.Message(id: "p2", labelIDs: ["INBOX", "UNREAD"]), to: "me@example.com")
         server.add(FakeGmailServer.Message(id: "p3", labelIDs: ["INBOX", "UNREAD"]), to: "me@example.com")
         store.syncAll()
-        #expect(await waitUntil { agree(4) })
+        #expect(await waitUntil { agree(4) && store.conversation(id: "personal/p2") != nil && store.conversation(id: "personal/p3") != nil })
         await store.perform(.markRead, on: ["personal/p2"])
         #expect(await waitUntil { agree(3) })
         await store.perform(.archive, on: ["personal/p3"])
