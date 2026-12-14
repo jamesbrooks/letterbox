@@ -11,8 +11,8 @@ struct LetterboxMacApp: App {
 
     init() {
         Log.ui.info("Launching")
-        // Letterbox opens no documents, so stray arguments mustn't stop the main window opening.
-        UserDefaults.standard.register(defaults: ["NSTreatUnknownArgumentsAsOpen": false])
+        // The main window isn't restorable (see WindowConfigurator), and stray arguments mustn't open as documents, so nothing stops it opening.
+        UserDefaults.standard.register(defaults: ["ApplePersistenceIgnoreState": true, "NSTreatUnknownArgumentsAsOpen": false])
         Notifier.shared.install()
     }
 

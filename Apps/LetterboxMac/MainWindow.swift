@@ -127,6 +127,8 @@ private struct WindowConfigurator: NSViewRepresentable {
             window.titlebarSeparatorStyle = .none
             window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = false
+            // AppKit's Resume snapshots of a restorable window leave about 20 MB of freed but dirty memory.
+            window.isRestorable = false
         }
         return view
     }
