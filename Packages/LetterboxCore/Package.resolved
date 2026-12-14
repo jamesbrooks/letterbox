@@ -1,6 +1,24 @@
 {
-  "originHash" : "874c89f916908cdeb5a55b90bd93654aee7d32cc964a9858c4477793730d9381",
+  "originHash" : "849f1fde64e3415921afb8c1cbddba54f45c38cb32c140d950827ecafc520eb7",
   "pins" : [
+    {
+      "identity" : "grdb.swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/groue/GRDB.swift",
+      "state" : {
+        "revision" : "ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d",
+        "version" : "7.12.1"
+      }
+    },
+    {
+      "identity" : "swiftsoup",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/scinfu/SwiftSoup",
+      "state" : {
+        "revision" : "0f2673d141da653f5a0747525524dbed72dbc4ff",
+        "version" : "2.15.0"
+      }
+    },
     {
       "identity" : "tomldecoder",
       "kind" : "remoteSourceControl",

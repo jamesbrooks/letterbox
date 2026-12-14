@@ -8,3 +8,4 @@ build/
 .swiftpm/
 *.xcresult
 Resources/Composer/node_modules/
+Config/Local.xcconfig

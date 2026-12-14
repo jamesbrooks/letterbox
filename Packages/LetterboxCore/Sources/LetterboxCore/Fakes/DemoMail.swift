@@ -1,0 +1,98 @@
+#if DEBUG
+import Foundation
+
+/// Sample mail for the Debug-only `--demo` launch argument; all names and companies are made up.
+public enum DemoMail {
+    public static func services(accounts: [AppConfig.Account], messagesPerAccount: Int = 1500, now: Date = .now) throws -> MailServices {
+        let server = FakeGmailServer()
+        let tokens = MemoryTokenStore()
+        let accounts = accounts.isEmpty ? [
+            AppConfig.Account(id: "personal", name: "Personal", gmail: "personal@example.com"),
+            AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com"),
+        ] : accounts
+        for (index, account) in accounts.enumerated() {
+            let labels = FakeGmailServer.defaultLabels + (index == 0
+                ? [GmailLabel(id: "Label_1", name: "Receipts"), GmailLabel(id: "Label_2", name: "Family"), GmailLabel(id: "Label_3", name: "Travel")]
+                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")])
+            server.addAccount(account.gmail, labels: labels)
+            try tokens.setRefreshToken(server.issueRefreshToken(for: account.gmail), for: account.id)
+            let me = account.identities.first?.address ?? account.gmail
+            server.seed(messages(index: index, me: me, count: messagesPerAccount, now: now), to: account.gmail)
+        }
+        return MailServices(
+            cache: try MailCache.inMemory(),
+            transport: server,
+            tokenStore: tokens,
+            oauth: OAuthConfiguration(clientID: "demo.apps.googleusercontent.com")!,
+            isDemo: true
+        )
+    }
+
+    static func messages(index: Int, me: String, count: Int, now: Date) -> [FakeGmailServer.Message] {
+        let prefix = index == 0 ? "p" : "w"
+        let minute: (Double) -> Date = { now.addingTimeInterval(-$0 * 60) }
+        let day = 1440.0
+        var list: [FakeGmailServer.Message] = []
+        func add(_ id: String, thread: String? = nil, labels: [String] = ["INBOX"], from: String, to: String? = nil, subject: String, minutesAgo: Double, text: String? = nil, html: String? = nil, attachments: [FakeGmailServer.Attachment] = []) {
+            list.append(FakeGmailServer.Message(id: "\(prefix)-\(id)", threadID: thread.map { "\(prefix)-\($0)" }, labelIDs: labels, from: from, to: to ?? me, subject: subject, date: minute(minutesAgo), html: html, text: text, attachments: attachments))
+        }
+        let mine = "James Brooks <\(me)>"
+
+        if index == 0 {
+            add("lunch1", thread: "lunch", from: "Mum <mum@example.net>", subject: "Christmas lunch plans", minutesAgo: day + 200, text: "Are you bringing the pavlova again this year? Let me know numbers by Friday.\n\nLove, Mum")
+            add("lunch2", thread: "lunch", labels: ["SENT"], from: mine, to: "Mum <mum@example.net>", subject: "Re: Christmas lunch plans", minutesAgo: day + 90, text: "Yes! Pavlova is sorted. Two of us, maybe three.\n\n> Are you bringing the pavlova again this year?")
+            add("lunch3", thread: "lunch", labels: ["INBOX", "UNREAD"], from: "Mum <mum@example.net>", subject: "Re: Christmas lunch plans", minutesAgo: 95, text: "Lovely. Lunch at 1. Bring a chair if you can.\n\n> Yes! Pavlova is sorted.")
+            add("audio", labels: ["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"], from: "Bookworm Audio <offers@bookworm.example>", subject: "Celebrate the season with a $20 bonus", minutesAgo: 62, html: """
+            <html><head><style>.hero{background:url(https://images.bookworm.example/hero.jpg);padding:24px;color:#fff;background-color:#2b4a6f}</style><script>document.write('tracking')</script></head>
+            <body><div class="hero"><h1 style="margin:0">A $20 bonus for the holidays</h1></div>
+            <img src="https://images.bookworm.example/banner.png" width="560" alt="Holiday banner">
+            <p>Offers from $0.99 a month for 4 months; renews at the standard rate after.</p>
+            <p><a href="https://bookworm.example/offer" onclick="track()">See the offer</a></p>
+            <img src="https://t.bookworm.example/open.gif" width="1" height="1"></body></html>
+            """)
+            add("receipt", labels: ["INBOX", "Label_1"], from: "Mailhost <billing@mailhost.example>", subject: "Your receipt", minutesAgo: 3 * day, html: """
+            <table width="100%" style="font-family:-apple-system,sans-serif"><tr><td><img src="cid:logo@mailhost" alt="Mailhost" width="48" height="48"></td>
+            <td><h2 style="margin:0">Thanks for your payment</h2><p>Your account is paid up for another year.</p></td></tr></table>
+            <p>Amount: <b>$10.00 USD</b></p>
+            """, attachments: [
+                FakeGmailServer.Attachment(filename: "logo.png", mimeType: "image/png", data: tinyPNG, contentID: "logo@mailhost"),
+                FakeGmailServer.Attachment(filename: "receipt.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%demo receipt\n".utf8)),
+            ])
+            add("flight", labels: ["INBOX", "STARRED", "Label_3"], from: "Harbour Air <bookings@harbourair.example>", subject: "Your booking is confirmed", minutesAgo: 4 * day, text: "Perth to Melbourne, 19 December. Check in opens 24 hours before.\n\nBooking reference: QX7F2L\nManage your booking at https://harbourair.example/manage")
+            add("club", labels: ["INBOX"], from: "Chess Club Committee <committee@club.example>", subject: "Minutes from the November meeting", minutesAgo: 12 * day, text: "Attached are the minutes and the 2027 calendar draft.", attachments: [FakeGmailServer.Attachment(filename: "minutes.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%minutes\n".utf8))])
+            add("draft", labels: ["DRAFT"], from: mine, to: "Sam Lee <sam@example.net>", subject: "Weekend ride?", minutesAgo: 30, text: "Keen for a ride on Saturday morning?")
+        } else {
+            add("pr1", thread: "pr", from: "Priya Shah <priya@studio.example>", subject: "[Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 300, text: "Priya Shah opened pull request #9964.")
+            add("pr2", thread: "pr", from: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 120, text: "Looks good, one question about the CSV header.")
+            add("pr3", thread: "pr", labels: ["SENT"], from: mine, to: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 60, text: "The header is fixed now; see the second commit.")
+            add("pr4", thread: "pr", labels: ["INBOX", "UNREAD"], from: "Priya Shah <priya@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 12, html: "<p>Priya Shah updated pull request <b>#9964</b> and dropped the duplicate rows.</p><blockquote>The header is fixed now; see the second commit.</blockquote>")
+            add("tasks", labels: ["INBOX", "UNREAD"], from: "Taskboard <noreply@taskboard.example>", subject: "Monday: tasks due soon 1, tasks assigned 1", minutesAgo: 24, text: "Hi James, here is your daily update. Server OS upgrade is due today.")
+            add("vuln", thread: "vuln", from: "Ravi Kim <ravi@studio.example>", subject: "Critical, actively exploited runtime vulnerability", minutesAgo: day + 100, text: "Services not on the old runtime are unaffected; patching the rest tonight.")
+            add("vuln2", thread: "vuln", labels: ["INBOX", "STARRED"], from: "Pat Ng <pat@studio.example>", subject: "Re: Critical, actively exploited runtime vulnerability", minutesAgo: day + 40, text: "Patched staging. Production after the 10pm window.")
+            add("timesheet", labels: ["INBOX", "Label_1"], from: "Timesheets <noreply@timesheets.example>", subject: "Your timesheet for last week is due", minutesAgo: 16 * day, text: "Submit by Monday to keep invoicing on track.")
+        }
+
+        let senders = index == 0
+            ? ["Sam Lee <sam@example.net>", "Corner Bakery <hello@bakery.example>", "Cycle Club <rides@cycle.example>", "Library <notices@library.example>", "Alex Morgan <alex@example.org>", "Bank <alerts@bank.example>", "Garden Supplies <news@garden.example>"]
+            : ["Priya Shah <priya@studio.example>", "Tom Reid <tom@studio.example>", "CI <ci@builds.example>", "Dana Cole <dana@client.example>", "Ops <ops@studio.example>", "Calendar <calendar@studio.example>", "Jan Ito <jan@studio.example>"]
+        let topics = index == 0
+            ? ["Weekend plans", "Your order has shipped", "Ride report", "Books due soon", "Photos from Sunday", "Statement ready", "Spring catalogue", "Quick question", "Dinner Thursday?", "Renewal reminder"]
+            : ["Build passed on main", "Release 3.2.1", "Standup notes", "Client feedback on staging", "Invitation: planning session", "Deploy finished", "Incident review", "Question about the API", "Weekly digest", "Access request"]
+        var generated = 0
+        var minutes = 6 * 60.0
+        while list.count < count {
+            let sender = senders[generated % senders.count]
+            let topic = topics[(generated * 7 + index) % topics.count]
+            let sent = generated % 9 == 4
+            let labels = sent ? ["SENT"] : (generated % 11 == 0 ? ["INBOX", "UNREAD"] : ["INBOX"]) + (generated % 37 == 0 ? ["STARRED"] : [])
+            let text = "\(topic). This is demo message \(generated + 1) for the \(index == 0 ? "personal" : "work") account, with enough text to fill two lines of the snippet in the list column.\n\nCheers"
+            add("g\(generated)", labels: labels, from: sent ? mine : sender, to: sent ? sender : nil, subject: topic, minutesAgo: minutes, text: text)
+            generated += 1
+            minutes += Double(20 + (generated * 37) % 180) * (generated < 40 ? 1 : 1.6)
+        }
+        return list
+    }
+
+    static let tinyPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGNgYPj/n4GBgYGBAQAYhgH/Y9F7mQAAAABJRU5ErkJggg==")!
+}
+#endif

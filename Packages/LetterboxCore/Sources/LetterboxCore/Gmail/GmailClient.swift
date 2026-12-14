@@ -1,0 +1,156 @@
+import Foundation
+
+public enum GmailError: Error, Equatable, Sendable {
+    case notFound
+    case rateLimited
+    case http(status: Int, message: String)
+    case decoding(String)
+}
+
+extension GmailError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .notFound: "Gmail couldn't find that item."
+        case .rateLimited: "Gmail is limiting requests. Letterbox will try again shortly."
+        case .http(let status, let message): "Gmail returned \(status): \(message)"
+        case .decoding(let detail): "Gmail sent a response Letterbox couldn't read (\(detail))."
+        }
+    }
+}
+
+public enum MessageFormat: Sendable {
+    case minimal, metadata, full, raw
+
+    var name: String {
+        switch self {
+        case .minimal: "minimal"
+        case .metadata: "metadata"
+        case .full: "full"
+        case .raw: "raw"
+        }
+    }
+}
+
+public struct GmailClient: Sendable {
+    public static let baseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
+    public static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID"]
+
+    private let transport: any HTTPTransport
+    private let tokens: any AccessTokenSource
+    private let retry: RetryPolicy
+
+    public init(transport: any HTTPTransport, tokens: any AccessTokenSource, retry: RetryPolicy = RetryPolicy()) {
+        self.transport = transport
+        self.tokens = tokens
+        self.retry = retry
+    }
+
+    public func profile() async throws -> GmailProfile {
+        try await get("profile")
+    }
+
+    public func labels() async throws -> [GmailLabel] {
+        let list: LabelList = try await get("labels")
+        return list.labels ?? []
+    }
+
+    public func messages(labelIDs: [String] = [], query: String? = nil, pageToken: String? = nil, maxResults: Int = 100) async throws -> MessageList {
+        try await get("messages", listQuery(labelIDs: labelIDs, query: query, pageToken: pageToken, maxResults: maxResults))
+    }
+
+    public func message(id: String, format: MessageFormat) async throws -> GmailMessage {
+        try await get("messages/\(id)", formatQuery(format))
+    }
+
+    public func threads(labelIDs: [String] = [], query: String? = nil, pageToken: String? = nil, maxResults: Int = 100) async throws -> ThreadList {
+        try await get("threads", listQuery(labelIDs: labelIDs, query: query, pageToken: pageToken, maxResults: maxResults))
+    }
+
+    public func thread(id: String, format: MessageFormat) async throws -> GmailThread {
+        try await get("threads/\(id)", formatQuery(format))
+    }
+
+    public func history(startHistoryID: String, pageToken: String? = nil) async throws -> HistoryList {
+        var items = [URLQueryItem(name: "startHistoryId", value: startHistoryID), URLQueryItem(name: "maxResults", value: "500")]
+        if let pageToken { items.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+        return try await get("history", items)
+    }
+
+    public func attachment(messageID: String, attachmentID: String) async throws -> Data {
+        let attachment: GmailAttachment = try await get("messages/\(messageID)/attachments/\(attachmentID)")
+        guard let data = Data(base64URLEncoded: attachment.data) else { throw GmailError.decoding("attachment data") }
+        return data
+    }
+
+    private func listQuery(labelIDs: [String], query: String?, pageToken: String?, maxResults: Int) -> [URLQueryItem] {
+        var items = labelIDs.map { URLQueryItem(name: "labelIds", value: $0) }
+        if let query { items.append(URLQueryItem(name: "q", value: query)) }
+        if let pageToken { items.append(URLQueryItem(name: "pageToken", value: pageToken)) }
+        items.append(URLQueryItem(name: "maxResults", value: String(maxResults)))
+        return items
+    }
+
+    private func formatQuery(_ format: MessageFormat) -> [URLQueryItem] {
+        var items = [URLQueryItem(name: "format", value: format.name)]
+        if format == .metadata {
+            items += Self.metadataHeaders.map { URLQueryItem(name: "metadataHeaders", value: $0) }
+        }
+        return items
+    }
+
+    func request(_ path: String, _ query: [URLQueryItem]) -> URLRequest {
+        var components = URLComponents(url: Self.baseURL.appending(path: path), resolvingAgainstBaseURL: false)!
+        if !query.isEmpty { components.queryItems = query }
+        var request = URLRequest(url: components.url!)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return request
+    }
+
+    private func get<T: Decodable>(_ path: String, _ query: [URLQueryItem] = []) async throws -> T {
+        let data = try await send(request(path, query))
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            throw GmailError.decoding("\(T.self): \(error)")
+        }
+    }
+
+    private func send(_ base: URLRequest) async throws -> Data {
+        var attempt = 0
+        var refreshedToken = false
+        while true {
+            var request = base
+            request.setValue("Bearer \(try await tokens.accessToken())", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await transport.send(request)
+            switch response.statusCode {
+            case 200 ..< 300:
+                return data
+            case 401 where !refreshedToken:
+                refreshedToken = true
+                await tokens.invalidate()
+                continue
+            case 401:
+                throw AuthError.signInRequired
+            case 404:
+                throw GmailError.notFound
+            default:
+                let body = try? JSONDecoder().decode(GmailErrorBody.self, from: data)
+                let reasons = body?.error.errors?.compactMap(\.reason) ?? []
+                let limited = response.statusCode == 429
+                    || (response.statusCode == 403 && reasons.contains { $0 == "rateLimitExceeded" || $0 == "userRateLimitExceeded" })
+                let transient = limited || [500, 502, 503, 504].contains(response.statusCode)
+                guard transient else {
+                    throw GmailError.http(status: response.statusCode, message: body?.error.message ?? HTTPURLResponse.localizedString(forStatusCode: response.statusCode))
+                }
+                guard attempt < retry.maxRetries else {
+                    throw limited ? GmailError.rateLimited : GmailError.http(status: response.statusCode, message: body?.error.message ?? "")
+                }
+                let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                let delay = retry.delay(attempt: attempt, retryAfter: retryAfter)
+                Log.sync.info("Gmail returned \(response.statusCode); retrying in \(delay, format: .fixed(precision: 1)) s")
+                try await retry.sleep(delay)
+                attempt += 1
+            }
+        }
+    }
+}

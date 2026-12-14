@@ -5,19 +5,21 @@ import SwiftUI
 struct MainWindow: View {
     @Environment(\.theme) private var theme
     @AppStorage(UIStateKey.sidebarCollapsed) private var sidebarCollapsed = false
+    let model: AppModel?
+    @State private var selectedID: Conversation.ID?
 
     var body: some View {
         HStack(spacing: 0) {
             if !sidebarCollapsed {
-                SidebarView(toggleSidebar: toggleSidebar)
+                SidebarView(mail: model?.mail, toggleSidebar: toggleSidebar)
                     .frame(width: Metrics.sidebarWidth)
                     .transition(.move(edge: .leading))
                 paneBorder
             }
-            MessageListColumn(sidebarCollapsed: sidebarCollapsed, toggleSidebar: toggleSidebar)
+            MessageListColumn(mail: model?.mail, selectedID: $selectedID, sidebarCollapsed: sidebarCollapsed, toggleSidebar: toggleSidebar)
                 .frame(width: Metrics.listWidth)
             paneBorder
-            ReaderColumn()
+            ReaderColumn(reader: model?.reader)
                 .frame(minWidth: 420, maxWidth: .infinity)
         }
         .font(.system(size: 13))
@@ -27,6 +29,10 @@ struct MainWindow: View {
         .frame(minHeight: 500)
         .background(WindowConfigurator())
         .preferredColorScheme(theme.colorScheme)
+        .onChange(of: selectedID) { _, id in
+            model?.reader.show(model?.mail.conversation(id: id))
+        }
+        .onChange(of: model?.mail.selection) { _, _ in selectedID = nil }
     }
 
     private var paneBorder: some View {
@@ -35,6 +41,16 @@ struct MainWindow: View {
 
     private func toggleSidebar() {
         withAnimation(.easeInOut(duration: 0.2)) { sidebarCollapsed.toggle() }
+    }
+}
+
+extension MailStore {
+    func conversation(id: Conversation.ID?) -> Conversation? {
+        guard let id else { return nil }
+        for section in sections {
+            if let row = section.rows.first(where: { $0.id == id }) { return row.conversation }
+        }
+        return nil
     }
 }
 

@@ -1,0 +1,130 @@
+import Foundation
+import Testing
+@testable import LetterboxCore
+
+@MainActor
+final class FakeAuthenticator: WebAuthenticator {
+    var email: String
+    var requested: URL?
+
+    init(email: String) {
+        self.email = email
+    }
+
+    func authenticate(url: URL, callbackScheme: String) async throws -> URL {
+        requested = url
+        let state = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+        return URL(string: "\(callbackScheme):/oauth2redirect?state=\(state)&code=code-\(email)")!
+    }
+}
+
+@MainActor
+struct StoreTests {
+    let server = FakeGmailServer()
+    let tokens = MemoryTokenStore()
+    let services: MailServices
+
+    init() throws {
+        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        server.addAccount("me@example.com")
+        server.seed([
+            FakeGmailServer.Message(id: "m1", labelIDs: ["INBOX", "UNREAD"], subject: "Hello", text: "Body one"),
+            FakeGmailServer.Message(id: "m2", labelIDs: ["SENT"], subject: "Sent one"),
+        ], to: "me@example.com")
+    }
+
+    var config: AppConfig {
+        var config = AppConfig()
+        config.accounts = [AppConfig.Account(id: "personal", name: "Personal", gmail: "me@example.com")]
+        return config
+    }
+
+    func waitUntil(_ condition: () -> Bool) async -> Bool {
+        for _ in 0 ..< 200 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return condition()
+    }
+
+    @Test func signInStoresTheTokenAndSyncsTheAccount() async throws {
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(store.accounts.first?.status == .signedOut)
+
+        let authenticator = FakeAuthenticator(email: "me@example.com")
+        await store.signIn("personal", using: authenticator)
+        #expect(try tokens.refreshToken(for: "personal") != nil)
+        #expect(authenticator.requested?.absoluteString.contains("pubsub") == true)
+        #expect(await waitUntil { store.listCount == 1 && store.accounts.first?.status == .ready })
+        #expect(store.sections.first?.group == .today)
+        #expect(store.unreadCount(.inbox) == 1)
+
+        store.selection = .unified(.sent)
+        #expect(store.listCount == 1)
+        #expect(store.sections.first?.rows.first?.conversation.sender == "To: me@example.com")
+    }
+
+    @Test func signingInWithTheWrongGoogleAccountIsRejected() async throws {
+        server.addAccount("other@example.com")
+        let store = MailStore(services: services)
+        store.apply(config)
+        await store.signIn("personal", using: FakeAuthenticator(email: "other@example.com"))
+        #expect(try tokens.refreshToken(for: "personal") == nil)
+        guard case .failed(let message) = store.accounts.first?.status else {
+            Issue.record("expected a failure")
+            return
+        }
+        #expect(message.contains("other@example.com"))
+    }
+
+    @Test func revokedSignInAsksForSignInAgainWithoutTouchingOtherAccounts() async throws {
+        server.addAccount("work@example.com")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
+        server.revokeRefreshTokens(for: "me@example.com")
+        var config = config
+        config.accounts.append(AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com"))
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { store.accounts.first?.status == .needsSignIn && store.accounts.last?.status == .ready })
+    }
+
+    @Test func bodiesLoadOnceWithInlineImagesThenComeFromTheCache() async throws {
+        server.add(FakeGmailServer.Message(id: "m3", subject: "Logo", html: #"<p>Hi <img src="cid:logo@x"></p>"#, text: nil, attachments: [
+            FakeGmailServer.Attachment(filename: "logo.png", mimeType: "image/png", data: Data([1, 2, 3]), contentID: "logo@x"),
+            FakeGmailServer.Attachment(filename: "a.pdf", mimeType: "application/pdf", data: Data([4])),
+        ]), to: "me@example.com")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        let service = services.service(for: "personal", limit: 100)
+        try await service.engine.sync()
+        let message = try #require(try services.cache.message("m3", accountID: "personal"))
+
+        let loaded = try await services.bodyLoader.load(message, palette: .light)
+        #expect(loaded.rendered.html.contains("data:image/png;base64,AQID"))
+        #expect(loaded.attachments.map(\.filename) == ["a.pdf"])
+        server.resetRequests()
+        _ = try await services.bodyLoader.load(message, palette: .light)
+        #expect(server.requests.isEmpty)
+
+        let file = try await services.bodyLoader.download(loaded.attachments[0], of: message)
+        #expect(try Data(contentsOf: file) == Data([4]))
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
+    @Test func readerFoldsEarlierMessagesAndShowsTheNewest() async throws {
+        server.add(FakeGmailServer.Message(id: "r1", threadID: "rt", labelIDs: ["INBOX"], subject: "Thread", date: .now.addingTimeInterval(-60)), to: "me@example.com")
+        server.add(FakeGmailServer.Message(id: "r2", threadID: "rt", labelIDs: ["INBOX"], subject: "Re: Thread", date: .now), to: "me@example.com")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        try await services.service(for: "personal", limit: 100).engine.sync()
+        let conversation = try #require(Conversation.build(from: try services.cache.messages(), labelID: "INBOX").first { $0.threadID == "rt" })
+        let reader = ReaderStore(loader: services.bodyLoader)
+        reader.show(conversation)
+        #expect(await waitUntil { reader.body != nil })
+        #expect(reader.shown?.messageID == "r2")
+        #expect(reader.earlier.map(\.messageID) == ["r1"])
+        reader.unfold(reader.earlier[0])
+        #expect(await waitUntil { reader.body != nil && reader.shown?.messageID == "r1" })
+        #expect(reader.later.map(\.messageID) == ["r2"])
+    }
+}

@@ -20,6 +20,15 @@ targets:
     platform: macOS
     sources:
       - Apps/LetterboxMac
+    configFiles:
+      Debug: Config/Letterbox.xcconfig
+      Release: Config/Letterbox.xcconfig
+    info:
+      path: Apps/LetterboxMac/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LBGoogleClientID: $(GOOGLE_CLIENT_ID)
     dependencies:
       - package: LetterboxCore
     settings:

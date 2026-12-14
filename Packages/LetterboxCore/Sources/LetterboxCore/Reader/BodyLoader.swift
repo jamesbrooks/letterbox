@@ -1,0 +1,82 @@
+import Foundation
+
+public enum ImageAllowance: Sendable {
+    case message, sender
+}
+
+public struct LoadedBody: Sendable, Equatable {
+    public var rendered: RenderedBody
+    public var attachments: [AttachmentInfo]
+    public var remoteAllowed: Bool
+}
+
+/// Fetches, caches and renders bodies; every call runs off the main actor.
+public struct BodyLoader: Sendable {
+    let cache: MailCache
+    let clients: @Sendable (String) -> GmailClient?
+    let limitBytes: @Sendable () -> Int
+    var maxInlineImageBytes = 3_000_000
+
+    public init(cache: MailCache, clients: @escaping @Sendable (String) -> GmailClient?, limitBytes: @escaping @Sendable () -> Int) {
+        self.cache = cache
+        self.clients = clients
+        self.limitBytes = limitBytes
+    }
+
+    @concurrent public func thread(accountID: String, threadID: String) async throws -> [CachedMessage] {
+        try cache.thread(threadID, accountID: accountID)
+    }
+
+    @concurrent public func load(_ message: CachedMessage, palette: ReaderPalette) async throws -> LoadedBody {
+        let body = try await cachedOrFetched(message)
+        let allowed = try cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))
+        let rendered = BodyRenderer.render(html: body.html, text: body.text, inlineImages: body.inlineImages, allowRemote: allowed, palette: palette)
+        return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed)
+    }
+
+    @concurrent public func allowImages(_ allowance: ImageAllowance, for message: CachedMessage) async throws {
+        try cache.allowImages(Self.key(allowance, message))
+    }
+
+    static func key(_ allowance: ImageAllowance, _ message: CachedMessage) -> String {
+        switch allowance {
+        case .message: "message:\(message.accountID)/\(message.messageID)"
+        case .sender: "sender:\(message.fromAddress.lowercased())"
+        }
+    }
+
+    private func cachedOrFetched(_ message: CachedMessage) async throws -> CachedBody {
+        if let body = try cache.body(messageID: message.messageID, accountID: message.accountID) { return body }
+        guard let client = clients(message.accountID) else { throw AuthError.signInRequired }
+        let full = try await client.message(id: message.messageID, format: .full)
+        var content = MessageContent(payload: full.payload)
+        for pending in content.pendingBodies {
+            let data = try await client.attachment(messageID: message.messageID, attachmentID: pending.attachmentID)
+            let text = MessageContent.decode(data, charset: pending.charset)
+            if pending.isHTML { content.html = (content.html ?? "") + text } else if content.text == nil { content.text = text }
+        }
+        var inline: [String: String] = [:]
+        var budget = maxInlineImageBytes
+        for attachment in content.attachments where attachment.isInline && attachment.mimeType.hasPrefix("image/") {
+            guard let contentID = attachment.contentID, let attachmentID = attachment.attachmentID, attachment.size <= budget else { continue }
+            let data = try await client.attachment(messageID: message.messageID, attachmentID: attachmentID)
+            budget -= data.count
+            inline[contentID] = "data:\(attachment.mimeType);base64,\(data.base64EncodedString())"
+        }
+        let body = CachedBody(accountID: message.accountID, messageID: message.messageID, html: content.html, text: content.text, attachments: content.attachments, inlineImages: inline, lastAccess: .now)
+        try cache.storeBody(body, limitBytes: limitBytes())
+        return body
+    }
+
+    /// Downloads an attachment into a temporary folder and returns its file URL.
+    @concurrent public func download(_ attachment: AttachmentInfo, of message: CachedMessage) async throws -> URL {
+        guard let client = clients(message.accountID), let attachmentID = attachment.attachmentID else { throw GmailError.notFound }
+        let data = try await client.attachment(messageID: message.messageID, attachmentID: attachmentID)
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Letterbox/\(message.messageID)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = attachment.filename.replacingOccurrences(of: "/", with: "-")
+        let url = folder.appending(path: name.isEmpty ? "attachment" : name)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+}

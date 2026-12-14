@@ -5,6 +5,7 @@ struct SidebarView: View {
     @Environment(\.theme) private var theme
     @Environment(ConfigStore.self) private var configStore
     @AppStorage(UIStateKey.expandedAccounts) private var expandedAccounts = ""
+    let mail: MailStore?
     var toggleSidebar: () -> Void
 
     var body: some View {
@@ -16,24 +17,40 @@ struct SidebarView: View {
             }
             .frame(height: Metrics.headerHeight)
 
-            MailboxRow(title: "Inbox", systemImage: "tray", count: nil, isSelected: true)
-            MailboxRow(title: "Sent", systemImage: "paperplane", count: nil, isSelected: false)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 1) {
+                    mailboxRow(.inbox, systemImage: "tray", count: mail?.unreadCount(.inbox))
+                    mailboxRow(.sent, systemImage: "paperplane", count: nil)
+                    if let mail, mail.count(.drafts) > 0 {
+                        mailboxRow(.drafts, systemImage: "doc", count: mail.count(.drafts))
+                    }
+                    if let mail, mail.count(.flagged) > 0 {
+                        mailboxRow(.flagged, systemImage: "flag", count: mail.count(.flagged))
+                    }
 
-            theme.color(.divider)
-                .frame(height: 1)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 10)
+                    theme.color(.divider)
+                        .frame(height: 1)
+                        .padding(.vertical, 12)
+                        .padding(.horizontal, 10)
 
-            ForEach(configStore.config.accounts) { account in
-                AccountSection(name: account.name, isExpanded: isExpanded(account.id)) {
-                    toggle(account.id)
+                    ForEach(mail?.accounts ?? configStore.config.accounts.map { AccountState(id: $0.id, name: $0.name, gmail: $0.gmail, status: .signedOut) }) { account in
+                        AccountSection(account: account, mail: mail, isExpanded: isExpanded(account.id)) {
+                            toggle(account.id)
+                        }
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            .scrollIndicators(.never)
         }
         .padding(.horizontal, 10)
         .frame(maxHeight: .infinity)
         .background(theme.color(.sidebar))
+    }
+
+    private func mailboxRow(_ mailbox: Mailbox, systemImage: String, count: Int?) -> some View {
+        SidebarRow(title: mailbox.title, systemImage: systemImage, count: count.flatMap { $0 > 0 ? $0 : nil }, isSelected: mail?.selection == .unified(mailbox)) {
+            mail?.selection = .unified(mailbox)
+        }
     }
 
     private var expandedIDs: Set<String> {
@@ -49,30 +66,36 @@ struct SidebarView: View {
     }
 }
 
-private struct MailboxRow: View {
+private struct SidebarRow: View {
     @Environment(\.theme) private var theme
     let title: String
-    let systemImage: String
+    let systemImage: String?
     let count: Int?
     let isSelected: Bool
+    var indent: CGFloat = 0
+    let action: () -> Void
 
     var body: some View {
-        Button {} label: {
+        Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 13))
-                    .frame(width: 16, height: 16)
-                    .foregroundStyle(theme.color(.sidebarIcon))
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 13))
+                        .frame(width: 16, height: 16)
+                        .foregroundStyle(theme.color(.sidebarIcon))
+                }
                 Text(title)
                     .fontWeight(isSelected ? .semibold : .regular)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
                 if let count {
                     Text("\(count)").opacity(0.75)
                 }
             }
-            .foregroundStyle(isSelected ? theme.color(.sidebarSelectionText) : theme.color(.text))
-            .padding(.vertical, 7)
-            .padding(.horizontal, 10)
+            .foregroundStyle(isSelected ? theme.color(.sidebarSelectionText) : theme.color(systemImage == nil ? .secondaryText : .text))
+            .padding(.vertical, systemImage == nil ? 5 : 7)
+            .padding(.leading, 10 + indent)
+            .padding(.trailing, 10)
             .background(isSelected ? theme.color(.sidebarSelection) : .clear, in: RoundedRectangle(cornerRadius: 7))
             .contentShape(Rectangle())
         }
@@ -82,33 +105,85 @@ private struct MailboxRow: View {
 
 private struct AccountSection: View {
     @Environment(\.theme) private var theme
-    let name: String
+    let account: AccountState
+    let mail: MailStore?
     let isExpanded: Bool
     let toggle: () -> Void
 
     var body: some View {
-        Button(action: toggle) {
-            HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .frame(width: 12, height: 12)
-                    .foregroundStyle(theme.color(.groupLabel))
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                Text(name)
-                Spacer(minLength: 0)
+        HStack(spacing: 6) {
+            Button(action: toggle) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .frame(width: 12, height: 12)
+                        .foregroundStyle(theme.color(.groupLabel))
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                    Text(account.name)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 6)
-            .padding(.horizontal, 10)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            statusAccessory
         }
-        .buttonStyle(.plain)
-        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
 
         if isExpanded {
-            Text("Folders appear after sign-in")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.color(.secondaryText))
-                .padding(EdgeInsets(top: 5, leading: 28, bottom: 5, trailing: 10))
+            if account.labels.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .padding(EdgeInsets(top: 5, leading: 28, bottom: 5, trailing: 10))
+            }
+            ForEach(LabelNames.sidebarLabels(account.labels)) { label in
+                let selection = selection(for: label)
+                SidebarRow(
+                    title: LabelNames.display(label),
+                    systemImage: nil,
+                    count: label.id == "INBOX" ? mail?.unreadCount(.inbox, accountID: account.id).nonZero : nil,
+                    isSelected: mail?.selection == selection,
+                    indent: 18
+                ) {
+                    mail?.selection = selection
+                }
+                .font(.system(size: 13))
+            }
         }
     }
+
+    private var placeholder: String {
+        switch account.status {
+        case .signedOut, .needsSignIn: "Sign in to see folders"
+        default: mail?.isConfigured == false ? "Folders appear after sign-in" : "Loading folders…"
+        }
+    }
+
+    @ViewBuilder private var statusAccessory: some View {
+        switch account.status {
+        case .syncing, .signingIn:
+            ProgressView().controlSize(.mini)
+        case .signedOut where mail?.isConfigured == true:
+            SignInButton(mail: mail, accountID: account.id, title: "Sign In")
+        case .needsSignIn:
+            SignInButton(mail: mail, accountID: account.id, title: "Sign In")
+        case .failed(let message):
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(Metrics.flag)
+                .help(message)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func selection(for label: GmailLabel) -> MailboxSelection {
+        if let mailbox = LabelNames.mailbox(for: label.id) { return .account(account.id, mailbox) }
+        return .label(account.id, label)
+    }
+}
+
+extension Int {
+    var nonZero: Int? { self == 0 ? nil : self }
 }

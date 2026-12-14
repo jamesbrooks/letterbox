@@ -1,0 +1,180 @@
+import Foundation
+
+public enum SyncOutcome: Equatable, Sendable {
+    case refreshed(threads: Int)
+    case incremental(changedThreads: Int, deletedMessages: Int)
+}
+
+public actor SyncEngine {
+    public static let windowLabels: Set<String> = ["INBOX", "SENT", "DRAFT", "STARRED"]
+    public static let windowQuery = "in:inbox OR in:sent OR in:drafts OR is:starred"
+
+    public let accountID: String
+    private let client: GmailClient
+    private let cache: MailCache
+    private var limit: Int
+    private let firstPageSize: Int
+    private let pageSize: Int
+    private let concurrency: Int
+
+    public init(accountID: String, client: GmailClient, cache: MailCache, limit: Int, firstPageSize: Int = 25, pageSize: Int = 100, concurrency: Int = 8) {
+        self.accountID = accountID
+        self.client = client
+        self.cache = cache
+        self.limit = limit
+        self.firstPageSize = firstPageSize
+        self.pageSize = pageSize
+        self.concurrency = concurrency
+    }
+
+    public func setLimit(_ limit: Int) {
+        self.limit = limit
+    }
+
+    @discardableResult
+    public func sync() async throws -> SyncOutcome {
+        guard let historyID = try cache.historyID(for: accountID) else { return try await refreshWindow() }
+        do {
+            return try await syncHistory(from: historyID)
+        } catch GmailError.notFound {
+            Log.sync.info("History for \(self.accountID, privacy: .public) expired; refreshing the recent window")
+            return try await refreshWindow()
+        }
+    }
+
+    /// Fetches the newest window of threads without wiping what's cached; used on first run and when history has expired.
+    public func refreshWindow() async throws -> SyncOutcome {
+        let profile = try await client.profile()
+        try cache.replaceLabels(try await client.labels(), for: accountID)
+        let known = try cache.threadHistoryIDs(for: accountID)
+        var counts = try cache.threadMessageCounts(for: accountID)
+        var seen = Set<String>()
+        var total = 0
+
+        let inbox = try await client.threads(labelIDs: ["INBOX"], maxResults: firstPageSize)
+        total += try await fetch(inbox.threads ?? [], known: known, counts: &counts, seen: &seen)
+
+        var pageToken: String?
+        repeat {
+            let page = try await client.threads(query: Self.windowQuery, pageToken: pageToken, maxResults: pageSize)
+            total += try await fetch(page.threads ?? [], known: known, counts: &counts, seen: &seen)
+            pageToken = page.nextPageToken
+        } while pageToken != nil && total < limit
+
+        try cache.deleteThreads(notIn: seen, for: accountID)
+        try cache.prune(accountID: accountID, limit: limit)
+        try cache.setHistoryID(profile.historyId, for: accountID)
+        Log.sync.info("Refreshed \(seen.count) threads for \(self.accountID, privacy: .public)")
+        return .refreshed(threads: seen.count)
+    }
+
+    private func fetch(_ threads: [GmailThread], known: [String: String], counts: inout [String: Int], seen: inout Set<String>) async throws -> Int {
+        let fresh = threads.filter { !seen.contains($0.id) }
+        var total = 0
+        var needed: [String] = []
+        for thread in fresh {
+            seen.insert(thread.id)
+            if let cached = known[thread.id], cached == thread.historyId, let count = counts[thread.id] {
+                total += count
+            } else {
+                needed.append(thread.id)
+            }
+        }
+        let fetched = try await fetchThreads(needed)
+        try cache.replaceThreads(fetched, for: accountID)
+        for thread in fetched {
+            counts[thread.id] = thread.messages?.count ?? 0
+            total += thread.messages?.count ?? 0
+        }
+        return total
+    }
+
+    private func fetchThreads(_ ids: [String]) async throws -> [GmailThread] {
+        guard !ids.isEmpty else { return [] }
+        let client = client
+        let fetchOne: @Sendable (String) async throws -> GmailThread = { id in
+            do {
+                return try await client.thread(id: id, format: .metadata)
+            } catch GmailError.notFound {
+                return GmailThread(id: id, historyId: nil, snippet: nil, messages: [])
+            }
+        }
+        return try await withThrowingTaskGroup(of: GmailThread.self) { group in
+            var results: [GmailThread] = []
+            var next = 0
+            while next < min(concurrency, ids.count) {
+                let id = ids[next]
+                group.addTask { try await fetchOne(id) }
+                next += 1
+            }
+            while let result = try await group.next() {
+                results.append(result)
+                if next < ids.count {
+                    let id = ids[next]
+                    group.addTask { try await fetchOne(id) }
+                    next += 1
+                }
+            }
+            return results
+        }
+    }
+
+    public func syncHistory(from start: String) async throws -> SyncOutcome {
+        var records: [HistoryRecord] = []
+        var pageToken: String?
+        var latest = start
+        repeat {
+            let page = try await client.history(startHistoryID: start, pageToken: pageToken)
+            records += page.history ?? []
+            latest = page.historyId
+            pageToken = page.nextPageToken
+        } while pageToken != nil
+
+        let cachedThreads = Set(try cache.threadMessageCounts(for: accountID).keys)
+        var affected = Set<String>()
+        var deleted = 0
+        let relevant = { (labels: [String]?) in (labels ?? []).contains(where: Self.windowLabels.contains) }
+
+        for record in records {
+            for added in record.messagesAdded ?? [] where relevant(added.message.labelIds) || cachedThreads.contains(added.message.threadId) {
+                affected.insert(added.message.threadId)
+            }
+            for removed in record.messagesDeleted ?? [] {
+                try cache.deleteMessage(removed.message.id, for: accountID)
+                deleted += 1
+            }
+            for change in record.labelsAdded ?? [] {
+                let updated = try cache.updateLabels(messageID: change.message.id, accountID: accountID, adding: change.labelIds, removing: [])
+                if !updated && relevant(change.labelIds) { affected.insert(change.message.threadId) }
+            }
+            for change in record.labelsRemoved ?? [] {
+                try cache.updateLabels(messageID: change.message.id, accountID: accountID, adding: [], removing: change.labelIds)
+            }
+        }
+
+        if !affected.isEmpty {
+            try cache.replaceThreads(try await fetchThreads(Array(affected)), for: accountID)
+        }
+        if !records.isEmpty {
+            try cache.replaceLabels(try await client.labels(), for: accountID)
+            try cache.prune(accountID: accountID, limit: limit)
+        }
+        try cache.setHistoryID(latest, for: accountID)
+        return .incremental(changedThreads: affected.count, deletedMessages: deleted)
+    }
+}
+
+extension SyncEngine {
+    /// Newest threads for a label outside the cached window (user labels, Spam, Bin); not stored.
+    public func fetchLabel(_ labelID: String, maxThreads: Int = 50) async throws -> [CachedMessage] {
+        let list = try await client.threads(labelIDs: [labelID], maxResults: maxThreads)
+        let threads = try await fetchThreads((list.threads ?? []).map(\.id))
+        return threads.flatMap { thread in (thread.messages ?? []).map { CachedMessage(accountID: accountID, message: $0) } }
+    }
+}
+
+extension SyncEngine {
+    public nonisolated func cachedLabels() throws -> [GmailLabel] {
+        try cache.labels(for: accountID)
+    }
+}

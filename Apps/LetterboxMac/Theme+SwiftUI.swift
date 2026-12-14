@@ -45,3 +45,15 @@ struct IconButton: View {
         .help(label)
     }
 }
+
+extension Theme {
+    var readerPalette: ReaderPalette {
+        ReaderPalette(text: self[.text].css, secondaryText: self[.secondaryText].css, accent: self[.accent].css, card: self[.emailBackground].css, isDark: colorScheme == .dark)
+    }
+}
+
+extension ThemeColor {
+    var css: String {
+        "rgba(\(Int(red * 255)), \(Int(green * 255)), \(Int(blue * 255)), \(alpha))"
+    }
+}

@@ -1,0 +1,366 @@
+import Foundation
+import GRDB
+
+public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiable, FetchableRecord, PersistableRecord {
+    public static let databaseTableName = "message"
+
+    public var accountID: String
+    public var messageID: String
+    public var threadID: String
+    public var labelIDs: [String]
+    public var date: Date
+    public var from: EmailAddress?
+    public var to: [EmailAddress]
+    public var cc: [EmailAddress]
+    public var subject: String
+    public var snippet: String
+    public var fromName: String
+    public var fromAddress: String
+    public var rfcMessageID: String?
+
+    public var id: String { "\(accountID)/\(messageID)" }
+    public var isUnread: Bool { labelIDs.contains("UNREAD") }
+    public func has(_ label: String) -> Bool { labelIDs.contains(label) }
+
+    public init(accountID: String, message: GmailMessage) {
+        let headers = message.payload
+        let from = EmailAddress.parseList(headers?.header("From")).first
+        self.accountID = accountID
+        messageID = message.id
+        threadID = message.threadId
+        labelIDs = message.labelIds ?? []
+        date = message.date
+        self.from = from
+        to = EmailAddress.parseList(headers?.header("To"))
+        cc = EmailAddress.parseList(headers?.header("Cc"))
+        subject = headers?.header("Subject") ?? ""
+        snippet = Self.unescape(message.snippet ?? "")
+        fromName = from?.displayName ?? ""
+        fromAddress = from?.address ?? ""
+        rfcMessageID = headers?.header("Message-ID")
+    }
+
+    static func unescape(_ snippet: String) -> String {
+        guard snippet.contains("&") else { return snippet }
+        return snippet
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+    }
+}
+
+public struct CachedBody: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
+    public static let databaseTableName = "body"
+
+    public var accountID: String
+    public var messageID: String
+    public var html: String?
+    public var text: String?
+    public var attachments: [AttachmentInfo]
+    public var inlineImages: [String: String]
+    public var size: Int
+    public var lastAccess: Date
+
+    public init(accountID: String, messageID: String, html: String?, text: String?, attachments: [AttachmentInfo], inlineImages: [String: String], lastAccess: Date) {
+        self.accountID = accountID
+        self.messageID = messageID
+        self.html = html
+        self.text = text
+        self.attachments = attachments
+        self.inlineImages = inlineImages
+        size = (html?.utf8.count ?? 0) + (text?.utf8.count ?? 0) + inlineImages.values.reduce(0) { $0 + $1.utf8.count }
+        self.lastAccess = lastAccess
+    }
+}
+
+struct LabelRecord: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "label"
+    var accountID: String
+    var labelID: String
+    var name: String
+    var type: String?
+    var visibility: String?
+}
+
+struct ThreadRecord: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "thread"
+    var accountID: String
+    var threadID: String
+    var historyID: String?
+}
+
+struct SyncStateRecord: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "syncState"
+    var accountID: String
+    var historyID: String?
+    var lastSync: Date?
+}
+
+public final class MailCache: Sendable {
+    public let writer: any DatabaseWriter
+
+    public init(writer: any DatabaseWriter) throws {
+        self.writer = writer
+        try Self.migrator.migrate(writer)
+    }
+
+    public static func inMemory() throws -> MailCache {
+        try MailCache(writer: DatabaseQueue())
+    }
+
+    public static func onDisk(at url: URL) throws -> MailCache {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return try MailCache(writer: DatabasePool(path: url.path))
+    }
+
+    public static var defaultURL: URL {
+        URL.applicationSupportDirectory.appending(path: "Letterbox/cache.sqlite")
+    }
+
+    private static var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("v1") { db in
+            try db.create(table: "syncState") { t in
+                t.primaryKey("accountID", .text)
+                t.column("historyID", .text)
+                t.column("lastSync", .datetime)
+            }
+            try db.create(table: "label") { t in
+                t.column("accountID", .text).notNull()
+                t.column("labelID", .text).notNull()
+                t.column("name", .text).notNull()
+                t.column("type", .text)
+                t.column("visibility", .text)
+                t.primaryKey(["accountID", "labelID"])
+            }
+            try db.create(table: "thread") { t in
+                t.column("accountID", .text).notNull()
+                t.column("threadID", .text).notNull()
+                t.column("historyID", .text)
+                t.primaryKey(["accountID", "threadID"])
+            }
+            try db.create(table: "message") { t in
+                t.column("accountID", .text).notNull()
+                t.column("messageID", .text).notNull()
+                t.column("threadID", .text).notNull()
+                t.column("labelIDs", .jsonText).notNull()
+                t.column("date", .datetime).notNull()
+                t.column("from", .jsonText)
+                t.column("to", .jsonText).notNull()
+                t.column("cc", .jsonText).notNull()
+                t.column("subject", .text).notNull()
+                t.column("snippet", .text).notNull()
+                t.column("fromName", .text).notNull()
+                t.column("fromAddress", .text).notNull()
+                t.column("rfcMessageID", .text)
+                t.primaryKey(["accountID", "messageID"])
+            }
+            try db.create(index: "message_thread", on: "message", columns: ["accountID", "threadID"])
+            try db.create(virtualTable: "message_fts", using: FTS5()) { t in
+                t.synchronize(withTable: "message")
+                t.tokenizer = .unicode61()
+                t.column("subject")
+                t.column("fromName")
+                t.column("fromAddress")
+                t.column("snippet")
+            }
+            try db.create(table: "body") { t in
+                t.column("accountID", .text).notNull()
+                t.column("messageID", .text).notNull()
+                t.column("html", .text)
+                t.column("text", .text)
+                t.column("attachments", .jsonText).notNull()
+                t.column("inlineImages", .jsonText).notNull()
+                t.column("size", .integer).notNull()
+                t.column("lastAccess", .datetime).notNull().indexed()
+                t.primaryKey(["accountID", "messageID"])
+            }
+            try db.create(table: "imageAllowance") { t in
+                t.primaryKey("key", .text)
+            }
+        }
+        return migrator
+    }
+
+    // MARK: Sync state
+
+    public func historyID(for accountID: String) throws -> String? {
+        try writer.read { db in try SyncStateRecord.fetchOne(db, key: accountID)?.historyID }
+    }
+
+    public func setHistoryID(_ historyID: String, for accountID: String, at date: Date = .now) throws {
+        try writer.write { db in try SyncStateRecord(accountID: accountID, historyID: historyID, lastSync: date).save(db) }
+    }
+
+    // MARK: Labels
+
+    public func replaceLabels(_ labels: [GmailLabel], for accountID: String) throws {
+        try writer.write { db in
+            try LabelRecord.filter(Column("accountID") == accountID).deleteAll(db)
+            for label in labels {
+                try LabelRecord(accountID: accountID, labelID: label.id, name: label.name, type: label.type, visibility: label.labelListVisibility).insert(db)
+            }
+        }
+    }
+
+    public func labels(for accountID: String) throws -> [GmailLabel] {
+        try writer.read { db in
+            try LabelRecord.filter(Column("accountID") == accountID).fetchAll(db).map {
+                GmailLabel(id: $0.labelID, name: $0.name, type: $0.type, labelListVisibility: $0.visibility)
+            }
+        }
+    }
+
+    // MARK: Threads and messages
+
+    public func threadHistoryIDs(for accountID: String) throws -> [String: String] {
+        try writer.read { db in
+            let rows = try ThreadRecord.filter(Column("accountID") == accountID).fetchAll(db)
+            return Dictionary(rows.compactMap { row in row.historyID.map { (row.threadID, $0) } }, uniquingKeysWith: { a, _ in a })
+        }
+    }
+
+    public func threadMessageCounts(for accountID: String) throws -> [String: Int] {
+        try writer.read { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT threadID, COUNT(*) AS n FROM message WHERE accountID = ? GROUP BY threadID", arguments: [accountID])
+            return Dictionary(uniqueKeysWithValues: rows.map { ($0["threadID"] as String, $0["n"] as Int) })
+        }
+    }
+
+    public func deleteThreads(notIn keep: Set<String>, for accountID: String) throws {
+        try writer.write { db in
+            try CachedMessage.filter(Column("accountID") == accountID && !keep.contains(Column("threadID"))).deleteAll(db)
+            try ThreadRecord.filter(Column("accountID") == accountID && !keep.contains(Column("threadID"))).deleteAll(db)
+        }
+    }
+
+    public func replaceThread(_ thread: GmailThread, for accountID: String) throws {
+        try writer.write { db in try Self.replaceThread(thread, accountID: accountID, db: db) }
+    }
+
+    public func replaceThreads(_ threads: [GmailThread], for accountID: String) throws {
+        try writer.write { db in
+            for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+        }
+    }
+
+    private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws {
+        let messages = thread.messages ?? []
+        let ids = messages.map(\.id)
+        try CachedMessage
+            .filter(Column("accountID") == accountID && Column("threadID") == thread.id && !ids.contains(Column("messageID")))
+            .deleteAll(db)
+        if messages.isEmpty {
+            try ThreadRecord.deleteOne(db, key: ["accountID": accountID, "threadID": thread.id])
+            return
+        }
+        for message in messages { try CachedMessage(accountID: accountID, message: message).save(db) }
+        try ThreadRecord(accountID: accountID, threadID: thread.id, historyID: thread.historyId).save(db)
+    }
+
+    public func deleteMessage(_ messageID: String, for accountID: String) throws {
+        try writer.write { db in
+            _ = try CachedMessage.deleteOne(db, key: ["accountID": accountID, "messageID": messageID])
+        }
+    }
+
+    @discardableResult
+    public func updateLabels(messageID: String, accountID: String, adding: [String], removing: [String]) throws -> Bool {
+        try writer.write { db in
+            guard var message = try CachedMessage.fetchOne(db, key: ["accountID": accountID, "messageID": messageID]) else { return false }
+            var labels = message.labelIDs.filter { !removing.contains($0) }
+            for label in adding where !labels.contains(label) { labels.append(label) }
+            message.labelIDs = labels
+            try message.update(db)
+            return true
+        }
+    }
+
+    public func messages(accountIDs: [String]? = nil) throws -> [CachedMessage] {
+        try writer.read { db in try Self.messagesRequest(accountIDs).fetchAll(db) }
+    }
+
+    public func thread(_ threadID: String, accountID: String) throws -> [CachedMessage] {
+        try writer.read { db in
+            try CachedMessage.filter(Column("accountID") == accountID && Column("threadID") == threadID).order(Column("date")).fetchAll(db)
+        }
+    }
+
+    public func message(_ messageID: String, accountID: String) throws -> CachedMessage? {
+        try writer.read { db in try CachedMessage.fetchOne(db, key: ["accountID": accountID, "messageID": messageID]) }
+    }
+
+    static func messagesRequest(_ accountIDs: [String]?) -> QueryInterfaceRequest<CachedMessage> {
+        var request = CachedMessage.all()
+        if let accountIDs { request = request.filter(accountIDs.contains(Column("accountID"))) }
+        return request
+    }
+
+    public func observeMessages() -> AsyncValueObservation<[CachedMessage]> {
+        ValueObservation.tracking { db in try CachedMessage.fetchAll(db) }.values(in: writer)
+    }
+
+    /// Keeps threads with a window label, newest first, until `limit` messages; deletes the rest.
+    public func prune(accountID: String, limit: Int) throws {
+        try writer.write { db in
+            let messages = try CachedMessage.filter(Column("accountID") == accountID).fetchAll(db)
+            let byThread = Dictionary(grouping: messages, by: \.threadID)
+            let ranked = byThread
+                .filter { _, messages in messages.contains { $0.labelIDs.contains(where: SyncEngine.windowLabels.contains) } }
+                .map { (thread: $0.key, latest: $0.value.map(\.date).max()!, count: $0.value.count) }
+                .sorted { $0.latest > $1.latest }
+            var keep = Set<String>()
+            var total = 0
+            for entry in ranked where total < limit {
+                keep.insert(entry.thread)
+                total += entry.count
+            }
+            let drop = Set(byThread.keys).subtracting(keep)
+            guard !drop.isEmpty else { return }
+            try CachedMessage.filter(Column("accountID") == accountID && drop.contains(Column("threadID"))).deleteAll(db)
+            try ThreadRecord.filter(Column("accountID") == accountID && drop.contains(Column("threadID"))).deleteAll(db)
+        }
+    }
+
+    // MARK: Bodies
+
+    public func body(messageID: String, accountID: String, touching date: Date = .now) throws -> CachedBody? {
+        try writer.write { db in
+            guard var body = try CachedBody.fetchOne(db, key: ["accountID": accountID, "messageID": messageID]) else { return nil }
+            body.lastAccess = date
+            try body.update(db)
+            return body
+        }
+    }
+
+    public func storeBody(_ body: CachedBody, limitBytes: Int) throws {
+        try writer.write { db in
+            try body.save(db)
+            var total = try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(size), 0) FROM body") ?? 0
+            guard total > limitBytes else { return }
+            let oldest = try CachedBody.order(Column("lastAccess")).fetchAll(db)
+            for candidate in oldest where total > limitBytes {
+                if candidate.accountID == body.accountID && candidate.messageID == body.messageID { continue }
+                try candidate.delete(db)
+                total -= candidate.size
+            }
+        }
+    }
+
+    public func bodyCacheSize() throws -> Int {
+        try writer.read { db in try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(size), 0) FROM body") ?? 0 }
+    }
+
+    // MARK: Remote images
+
+    public func isImageAllowed(_ key: String) throws -> Bool {
+        try writer.read { db in try Bool.fetchOne(db, sql: "SELECT 1 FROM imageAllowance WHERE key = ?", arguments: [key]) ?? false }
+    }
+
+    public func allowImages(_ key: String) throws {
+        try writer.write { db in try db.execute(sql: "INSERT OR IGNORE INTO imageAllowance(key) VALUES (?)", arguments: [key]) }
+    }
+}

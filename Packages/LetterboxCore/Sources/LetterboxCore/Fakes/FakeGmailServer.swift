@@ -1,0 +1,357 @@
+#if DEBUG
+import Foundation
+
+/// In-memory stand-in for Google's token endpoint and the Gmail API, used by tests and the Debug-only demo mode.
+public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
+    public struct Message: Sendable {
+        public var id: String
+        public var threadID: String
+        public var labelIDs: [String]
+        public var from: String
+        public var to: String
+        public var cc: String
+        public var subject: String
+        public var date: Date
+        public var html: String?
+        public var text: String?
+        public var attachments: [Attachment]
+        public var historyID = 0
+
+        public init(id: String, threadID: String? = nil, labelIDs: [String] = ["INBOX"], from: String = "Sender <sender@example.com>", to: String = "me@example.com", cc: String = "", subject: String = "Subject", date: Date = .now, html: String? = nil, text: String? = "Hello", attachments: [Attachment] = []) {
+            self.id = id
+            self.threadID = threadID ?? id
+            self.labelIDs = labelIDs
+            self.from = from
+            self.to = to
+            self.cc = cc
+            self.subject = subject
+            self.date = date
+            self.html = html
+            self.text = text
+            self.attachments = attachments
+        }
+
+        var snippet: String {
+            let source = text ?? html?
+                .replacingOccurrences(of: "(?s)<(style|script)[^>]*>.*?</\\1>", with: " ", options: [.regularExpression, .caseInsensitive])
+                .replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression) ?? ""
+            return String(source.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(140))
+        }
+    }
+
+    public struct Attachment: Sendable {
+        public var filename: String
+        public var mimeType: String
+        public var data: Data
+        public var contentID: String?
+
+        public init(filename: String, mimeType: String, data: Data, contentID: String? = nil) {
+            self.filename = filename
+            self.mimeType = mimeType
+            self.data = data
+            self.contentID = contentID
+        }
+    }
+
+    struct Account {
+        var labels: [GmailLabel]
+        var messages: [String: Message] = [:]
+        var history: [HistoryRecord] = []
+        var historyID = 1000
+        var oldestHistoryID = 0
+    }
+
+    public struct Failure: Sendable {
+        var pathContains: String
+        var status: Int
+        var reason: String?
+        var retryAfter: String?
+    }
+
+    public static let defaultLabels = [
+        GmailLabel(id: "INBOX", name: "INBOX", type: "system"),
+        GmailLabel(id: "SENT", name: "SENT", type: "system"),
+        GmailLabel(id: "DRAFT", name: "DRAFT", type: "system"),
+        GmailLabel(id: "STARRED", name: "STARRED", type: "system"),
+        GmailLabel(id: "UNREAD", name: "UNREAD", type: "system"),
+        GmailLabel(id: "SPAM", name: "SPAM", type: "system"),
+        GmailLabel(id: "TRASH", name: "TRASH", type: "system"),
+        GmailLabel(id: "IMPORTANT", name: "IMPORTANT", type: "system"),
+        GmailLabel(id: "CATEGORY_PROMOTIONS", name: "CATEGORY_PROMOTIONS", type: "system"),
+    ]
+
+    private let lock = NSLock()
+    private var accounts: [String: Account] = [:]
+    private var refreshTokens: [String: String] = [:]
+    private var failures: [Failure] = []
+    private var log: [URLRequest] = []
+    public var historyPageSize = 500
+
+    public init() {}
+
+    public var requests: [URLRequest] { lock.withLock { log } }
+
+    public func requestCount(pathContains fragment: String) -> Int {
+        requests.filter { $0.url?.path.contains(fragment) == true }.count
+    }
+
+    public func resetRequests() { lock.withLock { log.removeAll() } }
+
+    public func addAccount(_ email: String, labels: [GmailLabel] = FakeGmailServer.defaultLabels) {
+        lock.withLock { accounts[email] = Account(labels: labels) }
+    }
+
+    @discardableResult
+    public func issueRefreshToken(for email: String) -> String {
+        let token = "refresh-\(email)-\(UUID().uuidString.prefix(8))"
+        lock.withLock { refreshTokens[token] = email }
+        return token
+    }
+
+    public func revokeRefreshTokens(for email: String) {
+        lock.withLock { refreshTokens = refreshTokens.filter { $0.value != email } }
+    }
+
+    public func failNext(_ count: Int = 1, pathContains: String = "/gmail/", status: Int, reason: String? = nil, retryAfter: String? = nil) {
+        lock.withLock { failures += Array(repeating: Failure(pathContains: pathContains, status: status, reason: reason, retryAfter: retryAfter), count: count) }
+    }
+
+    public func add(_ message: Message, to email: String) {
+        lock.withLock {
+            var message = message
+            accounts[email]!.historyID += 1
+            message.historyID = accounts[email]!.historyID
+            accounts[email]!.messages[message.id] = message
+            accounts[email]!.history.append(HistoryRecord(id: String(message.historyID), messagesAdded: [.init(message: ref(message))]))
+        }
+    }
+
+    public func seed(_ messages: [Message], to email: String) {
+        lock.withLock {
+            for var message in messages {
+                accounts[email]!.historyID += 1
+                message.historyID = accounts[email]!.historyID
+                accounts[email]!.messages[message.id] = message
+            }
+            accounts[email]!.oldestHistoryID = accounts[email]!.historyID
+        }
+    }
+
+    public func changeLabels(_ id: String, in email: String, adding: [String] = [], removing: [String] = []) {
+        lock.withLock {
+            guard var message = accounts[email]?.messages[id] else { return }
+            accounts[email]!.historyID += 1
+            let historyID = accounts[email]!.historyID
+            message.labelIDs = message.labelIDs.filter { !removing.contains($0) } + adding.filter { !message.labelIDs.contains($0) }
+            message.historyID = historyID
+            accounts[email]!.messages[id] = message
+            var record = HistoryRecord(id: String(historyID))
+            if !adding.isEmpty { record.labelsAdded = [.init(message: ref(message), labelIds: adding)] }
+            if !removing.isEmpty { record.labelsRemoved = [.init(message: ref(message), labelIds: removing)] }
+            accounts[email]!.history.append(record)
+        }
+    }
+
+    public func delete(_ id: String, in email: String) {
+        lock.withLock {
+            guard let message = accounts[email]?.messages.removeValue(forKey: id) else { return }
+            accounts[email]!.historyID += 1
+            accounts[email]!.history.append(HistoryRecord(id: String(accounts[email]!.historyID), messagesDeleted: [.init(message: ref(message))]))
+        }
+    }
+
+    public func expireHistory(for email: String) {
+        lock.withLock { accounts[email]!.oldestHistoryID = accounts[email]!.historyID + 1 }
+    }
+
+    public func message(_ id: String, in email: String) -> Message? {
+        lock.withLock { accounts[email]?.messages[id] }
+    }
+
+    // MARK: Transport
+
+    public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try lock.withLock { try handle(request) }
+    }
+
+    private func handle(_ request: URLRequest) throws -> (Data, HTTPURLResponse) {
+        log.append(request)
+        let url = request.url!
+        if let index = failures.firstIndex(where: { url.path.contains($0.pathContains) }) {
+            let failure = failures.remove(at: index)
+            let body = ["error": ["code": failure.status, "message": "Injected failure", "errors": [["reason": failure.reason ?? "backendError"]]]]
+            return respond(url, failure.status, body, headers: failure.retryAfter.map { ["Retry-After": $0] } ?? [:])
+        }
+        if url.host == "oauth2.googleapis.com" { return token(request) }
+        guard let email = bearerEmail(request) else { return respond(url, 401, ["error": ["code": 401, "message": "No token"]]) }
+        guard let account = accounts[email] else { return respond(url, 401, ["error": ["code": 401, "message": "Unknown account"]]) }
+        let path = url.path.replacingOccurrences(of: "/gmail/v1/users/me/", with: "")
+        let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let value = { (name: String) in query.first { $0.name == name }?.value }
+        let values = { (name: String) in query.filter { $0.name == name }.compactMap(\.value) }
+        let parts = path.split(separator: "/").map(String.init)
+
+        switch parts.first {
+        case "profile":
+            return respond(url, 200, GmailProfile(emailAddress: email, historyId: String(account.historyID)))
+        case "labels":
+            return respond(url, 200, LabelList(labels: account.labels))
+        case "messages" where parts.count == 1:
+            let matches = filtered(account, labelIDs: values("labelIds"), query: value("q")).sorted { $0.date > $1.date }
+            let (page, next) = paginate(matches, value("pageToken"), Int(value("maxResults") ?? "100") ?? 100)
+            return respond(url, 200, MessageList(messages: page.map { MessageRef(id: $0.id, threadId: $0.threadID) }, nextPageToken: next))
+        case "messages" where parts.count == 2:
+            guard let message = account.messages[parts[1]] else { return notFound(url) }
+            return respond(url, 200, encode(message, format: value("format") ?? "full"))
+        case "messages" where parts.count == 4 && parts[2] == "attachments":
+            guard let message = account.messages[parts[1]], let index = Int(parts[3].replacingOccurrences(of: "att-", with: "")),
+                  message.attachments.indices.contains(index) else { return notFound(url) }
+            return respond(url, 200, GmailAttachment(size: message.attachments[index].data.count, data: message.attachments[index].data.base64URLEncoded))
+        case "threads" where parts.count == 1:
+            let matches = filtered(account, labelIDs: values("labelIds"), query: value("q"))
+            let threadIDs = Set(matches.map(\.threadID))
+            let threads = threadIDs.map { id in threadMessages(account, id) }.sorted { $0.last!.date > $1.last!.date }
+            let (page, next) = paginate(threads, value("pageToken"), Int(value("maxResults") ?? "100") ?? 100)
+            let list = page.map { messages in
+                GmailThread(id: messages[0].threadID, historyId: String(messages.map(\.historyID).max()!), snippet: messages.last!.snippet, messages: nil)
+            }
+            return respond(url, 200, ThreadList(threads: list, nextPageToken: next))
+        case "threads" where parts.count == 2:
+            let messages = threadMessages(account, parts[1])
+            guard !messages.isEmpty else { return notFound(url) }
+            let format = value("format") ?? "full"
+            return respond(url, 200, GmailThread(id: parts[1], historyId: String(messages.map(\.historyID).max()!), snippet: nil, messages: messages.map { encode($0, format: format) }))
+        case "history":
+            guard let start = Int(value("startHistoryId") ?? ""), start >= account.oldestHistoryID else { return notFound(url) }
+            let records = account.history.filter { Int($0.id)! > start }
+            let (page, next) = paginate(records, value("pageToken"), historyPageSize)
+            return respond(url, 200, HistoryList(history: page.isEmpty ? nil : page, nextPageToken: next, historyId: String(account.historyID)))
+        default:
+            return notFound(url)
+        }
+    }
+
+    private func token(_ request: URLRequest) -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        var components = URLComponents()
+        components.percentEncodedQuery = String(data: request.httpBody ?? Data(), encoding: .utf8)
+        let fields = Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+        switch fields["grant_type"] {
+        case "authorization_code":
+            guard let code = fields["code"], code.hasPrefix("code-"), fields["code_verifier"]?.isEmpty == false else {
+                return respond(url, 400, ["error": "invalid_grant"])
+            }
+            let email = String(code.dropFirst(5))
+            let refresh = "refresh-\(email)-\(UUID().uuidString.prefix(8))"
+            refreshTokens[refresh] = email
+            return respond(url, 200, ["access_token": "access-\(email)", "expires_in": 3599, "refresh_token": refresh, "scope": "email"] as [String: Any])
+        case "refresh_token":
+            guard let email = refreshTokens[fields["refresh_token"] ?? ""] else {
+                return respond(url, 400, ["error": "invalid_grant", "error_description": "Token has been expired or revoked."])
+            }
+            return respond(url, 200, ["access_token": "access-\(email)", "expires_in": 3599] as [String: Any])
+        default:
+            return respond(url, 400, ["error": "unsupported_grant_type"])
+        }
+    }
+
+    private func bearerEmail(_ request: URLRequest) -> String? {
+        guard let header = request.value(forHTTPHeaderField: "Authorization"), header.hasPrefix("Bearer access-") else { return nil }
+        let email = String(header.dropFirst("Bearer access-".count))
+        return refreshTokens.values.contains(email) ? email : nil
+    }
+
+    private func filtered(_ account: Account, labelIDs: [String], query: String?) -> [Message] {
+        var messages = Array(account.messages.values).filter { !$0.labelIDs.contains("SPAM") && !$0.labelIDs.contains("TRASH") || labelIDs.contains("SPAM") || labelIDs.contains("TRASH") }
+        if !labelIDs.isEmpty { messages = messages.filter { message in labelIDs.allSatisfy(message.labelIDs.contains) } }
+        if let query, !query.isEmpty {
+            let wanted = query.components(separatedBy: " OR ").map { term -> String in
+                switch term.trimmingCharacters(in: .whitespaces).lowercased() {
+                case "in:inbox": "INBOX"
+                case "in:sent": "SENT"
+                case "in:drafts": "DRAFT"
+                case "is:starred": "STARRED"
+                case "is:unread": "UNREAD"
+                case let other where other.hasPrefix("label:"): String(term.trimmingCharacters(in: .whitespaces).dropFirst(6))
+                default: term
+                }
+            }
+            messages = messages.filter { message in wanted.contains(where: message.labelIDs.contains) }
+        }
+        return messages
+    }
+
+    private func threadMessages(_ account: Account, _ threadID: String) -> [Message] {
+        account.messages.values.filter { $0.threadID == threadID }.sorted { $0.date < $1.date }
+    }
+
+    private func paginate<T>(_ items: [T], _ token: String?, _ size: Int) -> ([T], String?) {
+        let start = Int(token ?? "0") ?? 0
+        let end = min(start + size, items.count)
+        guard start < end else { return ([], nil) }
+        return (Array(items[start ..< end]), end < items.count ? String(end) : nil)
+    }
+
+    private func ref(_ message: Message) -> GmailMessage {
+        GmailMessage(id: message.id, threadId: message.threadID, labelIds: message.labelIDs)
+    }
+
+    private func encode(_ message: Message, format: String) -> GmailMessage {
+        var result = GmailMessage(
+            id: message.id,
+            threadId: message.threadID,
+            labelIds: message.labelIDs,
+            snippet: message.snippet,
+            historyId: String(message.historyID),
+            internalDate: String(Int64(message.date.timeIntervalSince1970 * 1000))
+        )
+        guard format != "minimal" else { return result }
+        var headers = [
+            GmailHeader(name: "From", value: message.from),
+            GmailHeader(name: "To", value: message.to),
+            GmailHeader(name: "Subject", value: message.subject),
+            GmailHeader(name: "Date", value: message.date.formatted(.iso8601)),
+            GmailHeader(name: "Message-ID", value: "<\(message.id)@fake.example>"),
+        ]
+        if !message.cc.isEmpty { headers.append(GmailHeader(name: "Cc", value: message.cc)) }
+        if format == "metadata" {
+            result.payload = GmailPart(mimeType: "multipart/mixed", headers: headers)
+            return result
+        }
+        var alternatives: [GmailPart] = []
+        if let text = message.text {
+            alternatives.append(GmailPart(partId: "0.0", mimeType: "text/plain", headers: [GmailHeader(name: "Content-Type", value: "text/plain; charset=UTF-8")], body: GmailBody(size: text.utf8.count, data: Data(text.utf8).base64URLEncoded)))
+        }
+        if let html = message.html {
+            alternatives.append(GmailPart(partId: "0.1", mimeType: "text/html", headers: [GmailHeader(name: "Content-Type", value: "text/html; charset=\"utf-8\"")], body: GmailBody(size: html.utf8.count, data: Data(html.utf8).base64URLEncoded)))
+        }
+        var parts = [GmailPart(partId: "0", mimeType: "multipart/alternative", parts: alternatives)]
+        for (index, attachment) in message.attachments.enumerated() {
+            var partHeaders = [GmailHeader(name: "Content-Type", value: attachment.mimeType)]
+            if let contentID = attachment.contentID {
+                partHeaders.append(GmailHeader(name: "Content-ID", value: "<\(contentID)>"))
+                partHeaders.append(GmailHeader(name: "Content-Disposition", value: "inline"))
+            } else {
+                partHeaders.append(GmailHeader(name: "Content-Disposition", value: "attachment; filename=\"\(attachment.filename)\""))
+            }
+            parts.append(GmailPart(partId: String(index + 1), mimeType: attachment.mimeType, filename: attachment.filename, headers: partHeaders, body: GmailBody(attachmentId: "att-\(index)", size: attachment.data.count)))
+        }
+        result.payload = GmailPart(partId: "", mimeType: "multipart/mixed", headers: headers, parts: parts)
+        return result
+    }
+
+    private func notFound(_ url: URL) -> (Data, HTTPURLResponse) {
+        respond(url, 404, ["error": ["code": 404, "message": "Requested entity was not found."]])
+    }
+
+    private func respond<T: Encodable>(_ url: URL, _ status: Int, _ body: T, headers: [String: String] = [:]) -> (Data, HTTPURLResponse) {
+        let data = (try? JSONEncoder().encode(body)) ?? Data()
+        return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
+    }
+
+    private func respond(_ url: URL, _ status: Int, _ body: [String: Any], headers: [String: String] = [:]) -> (Data, HTTPURLResponse) {
+        let data = (try? JSONSerialization.data(withJSONObject: body)) ?? Data()
+        return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
+    }
+}
+#endif

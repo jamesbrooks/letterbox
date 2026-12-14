@@ -1,0 +1,4 @@
+// Google OAuth client ID (iOS client type); set it in the untracked Local.xcconfig, see docs/setup/google-cloud.md
+GOOGLE_CLIENT_ID =
+
+#include? "Local.xcconfig"

@@ -6,6 +6,7 @@ struct ReaderColumn: View {
     @Environment(\.theme) private var theme
     @Environment(ConfigStore.self) private var configStore
     @State private var search = ""
+    let reader: ReaderStore?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,7 +32,11 @@ struct ReaderColumn: View {
                 ConfigErrorBanner(error: error, folder: configStore.folder.root)
                     .padding(EdgeInsets(top: 16, leading: 28, bottom: 0, trailing: 28))
             }
-            EmptyState(title: "No Message Selected", detail: "")
+            if let reader, reader.conversation != nil {
+                ConversationView(reader: reader)
+            } else {
+                EmptyState(title: "No Message Selected", detail: "")
+            }
         }
         .background(theme.color(.reader))
     }
