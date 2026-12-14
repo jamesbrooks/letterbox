@@ -28,6 +28,7 @@ struct ConversationView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(theme.color(.secondaryText))
                     .padding(.leading, MessageCard.singleInset)
+                    .padding(.top, 18)
                     .id("header")
                 ForEach(reader.messages, id: \.messageID) { message in
                     MessageCard(
@@ -49,7 +50,7 @@ struct ConversationView: View {
                 }
             }
             .scrollTargetLayout()
-            .padding(EdgeInsets(top: 18, leading: MessageCard.edge, bottom: 22, trailing: MessageCard.edge))
+            .padding(EdgeInsets(top: 0, leading: MessageCard.edge, bottom: 22, trailing: MessageCard.edge))
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollPosition($position)
@@ -66,7 +67,7 @@ struct ConversationView: View {
             pinned = request.messageID
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
-            position.scrollTo(id: request.messageID, anchor: .top)
+            scroll(to: request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
         .onChange(of: reader.conversation?.id) { _, _ in hovered = nil }
@@ -74,10 +75,19 @@ struct ConversationView: View {
 
     private var isThread: Bool { reader.messages.count > 1 }
 
+    /// The first message opens at the very top, so the count and padding above it stay in view.
+    private func scroll(to id: String) {
+        if id == reader.messages.first?.messageID {
+            position.scrollTo(edge: .top)
+        } else {
+            position.scrollTo(id: id, anchor: .top)
+        }
+    }
+
     /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
     private func keepPlace(old: [String: Double], new: [String: Double]) {
         if let pinned {
-            position.scrollTo(id: pinned, anchor: .top)
+            scroll(to: pinned)
             return
         }
         let ids = reader.messages.map(\.messageID)
