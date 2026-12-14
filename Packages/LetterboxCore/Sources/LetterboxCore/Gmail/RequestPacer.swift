@@ -13,6 +13,7 @@ public enum GmailQuota {
         switch (resource.first, resource.count) {
         case ("profile", _), ("labels", _): return 1
         case ("history", _): return 2
+        case ("watch", _), ("stop", _): return 100
         case ("threads", 1): return 10
         case ("threads", 2): return 10
         case ("threads", _): return 10

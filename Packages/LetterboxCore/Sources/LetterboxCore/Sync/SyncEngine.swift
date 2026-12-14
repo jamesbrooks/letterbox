@@ -17,6 +17,7 @@ public actor SyncEngine {
     private let pageSize: Int
     private let concurrency: Int
     private var progress: (@Sendable (_ messages: Int, _ limit: Int) -> Void)?
+    private var arrivals: [String] = []
 
     public init(accountID: String, client: GmailClient, cache: MailCache, limit: Int, firstPageSize: Int = 25, pageSize: Int = 100, concurrency: Int = 8) {
         self.accountID = accountID
@@ -52,8 +53,15 @@ public actor SyncEngine {
         } else {
             outcome = try await refreshWindow()
         }
+        if case .refreshed = outcome { arrivals = [] }
         try await refreshUnreadCount()
         return outcome
+    }
+
+    /// Message ids that history sync saw arrive in Inbox since the last call; window refreshes never report any.
+    public func takeArrivals() -> [String] {
+        defer { arrivals = [] }
+        return arrivals
     }
 
     /// Takes Gmail's Inbox `threadsUnread` as the truth; fetched before and after so sent actions stop counting twice and new mail counts at once.
@@ -161,6 +169,9 @@ public actor SyncEngine {
         let relevant = { (labels: [String]?) in (labels ?? []).contains(where: Self.windowLabels.contains) }
 
         for record in records {
+            for added in record.messagesAdded ?? [] where (added.message.labelIds ?? []).contains("INBOX") && !arrivals.contains(added.message.id) {
+                arrivals.append(added.message.id)
+            }
             for added in record.messagesAdded ?? [] where relevant(added.message.labelIds) || cachedThreads.contains(added.message.threadId) {
                 affected.insert(added.message.threadId)
             }

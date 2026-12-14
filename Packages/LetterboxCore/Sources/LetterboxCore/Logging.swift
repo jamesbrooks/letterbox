@@ -6,4 +6,5 @@ public enum Log {
     public static let ui = Logger(subsystem: subsystem, category: "ui")
     public static let auth = Logger(subsystem: subsystem, category: "auth")
     public static let sync = Logger(subsystem: subsystem, category: "sync")
+    public static let push = Logger(subsystem: subsystem, category: "push")
 }

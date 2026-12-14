@@ -12,6 +12,7 @@ struct SidebarView: View {
         VStack(alignment: .leading, spacing: 1) {
             HStack {
                 Spacer()
+                if let mail { PushStatusDot(status: mail.pushStatus) }
                 IconButton(systemImage: "sidebar.left", label: "Hide Sidebar (⌃⌘S)", action: toggleSidebar)
                     .foregroundStyle(theme.color(.secondaryText))
             }
@@ -63,6 +64,29 @@ struct SidebarView: View {
         var ids = expandedIDs
         if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
         expandedAccounts = ids.sorted().joined(separator: ",")
+    }
+}
+
+private struct PushStatusDot: View {
+    @Environment(\.theme) private var theme
+    let status: PushStatus
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .padding(6)
+            .contentShape(Rectangle())
+            .help(status.detail)
+            .accessibilityLabel("Push: \(status.detail)")
+    }
+
+    private var color: Color {
+        switch status.state {
+        case .healthy: Color(nsColor: .systemGreen)
+        case .degraded: Metrics.flag
+        case .connecting, .off: theme.color(.secondaryText).opacity(0.5)
+        }
     }
 }
 

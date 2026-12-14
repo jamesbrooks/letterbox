@@ -87,6 +87,10 @@ public final class MailStore {
         }
     }
     public private(set) var pendingActionCount = 0
+    /// Health of Pub/Sub push, for the status dot.
+    public private(set) var pushStatus = PushStatus.disabled
+    /// Posts new-mail alerts; the app sets it.
+    @ObservationIgnored public var notifier: (@MainActor ([MailNotification]) -> Void)?
     /// A change Gmail refused, shown until dismissed.
     public var notice: String?
 
@@ -107,6 +111,11 @@ public final class MailStore {
     @ObservationIgnored private var keepVisible: Set<String> = []
     @ObservationIgnored private var pendingObservation: Task<Void, Never>?
     @ObservationIgnored private var unreadObservation: Task<Void, Never>?
+    @ObservationIgnored private var push: PushCoordinator?
+    @ObservationIgnored private var pushKey: String?
+    @ObservationIgnored private var notifiedIDs: Set<String> = []
+    @ObservationIgnored private var pendingOpen: String?
+    @ObservationIgnored private var networkAvailable: Bool?
 
     public init(services: MailServices?) {
         self.services = services
@@ -142,6 +151,7 @@ public final class MailStore {
             }
         }
         if pollChanged || poller == nil { startPolling() }
+        configurePush()
     }
 
     private func startObserving() {
@@ -257,6 +267,7 @@ public final class MailStore {
             try await service.engine.sync()
             isOffline = false
             update(service.accountID) { $0.status = .ready }
+            await notifyArrivals(service)
         } catch AuthError.signInRequired {
             update(service.accountID) { $0.status = .needsSignIn }
         } catch where error.isOffline {
@@ -270,6 +281,11 @@ public final class MailStore {
     }
 
     public func setNetworkAvailable(_ available: Bool) {
+        let previous = networkAvailable
+        networkAvailable = available
+        if let push, previous != nil, previous != available {
+            Task { await push.networkChanged(available: available) }
+        }
         let wasOffline = isOffline
         isOffline = !available
         if available && wasOffline {
@@ -435,6 +451,7 @@ public final class MailStore {
             Log.auth.info("Signed in \(accountID, privacy: .public)")
             update(accountID) { $0.status = .ready }
             requestSync(accountID)
+            configurePush()
         } catch {
             Log.auth.error("Sign-in for \(accountID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             let wasSignedIn = services.hasRefreshToken(accountID)
@@ -474,9 +491,14 @@ public final class MailStore {
         return inboxUnreadTotal
     }
 
-    /// The unified Inbox's unread count, for the sidebar and (milestone 4) the Dock badge.
+    /// The unified Inbox's unread count, for the sidebar, the list header and the Dock badge.
     public var inboxUnreadTotal: Int {
         inboxUnread.values.reduce(0, +)
+    }
+
+    /// The Dock badge: the unified Inbox count, nothing at zero.
+    public var dockBadgeLabel: String? {
+        inboxUnreadTotal > 0 ? String(inboxUnreadTotal) : nil
     }
 
     /// The header's unread figure: the Inbox count for Inbox views, otherwise the list's own.
@@ -543,6 +565,100 @@ public final class MailStore {
             selection.reconcile(old: oldIDs, new: newIDs)
             if selection != listSelection { listSelection = selection }
         }
+        if let pendingOpen, rowIDs.contains(pendingOpen) {
+            self.pendingOpen = nil
+            var selection = ListSelection()
+            selection.select(pendingOpen)
+            listSelection = selection
+        }
+    }
+}
+
+// MARK: - Push and notifications
+
+extension MailStore {
+    /// Shows a conversation from a notification: the unified Inbox with that conversation selected.
+    public func open(conversationID: String?) {
+        if selection != .unified(.inbox) { selection = .unified(.inbox) }
+        guard let conversationID else { return }
+        if unreadOnly, conversationsByID[conversationID] == nil { unreadOnly = false }
+        pendingOpen = conversationID
+        rebuildList()
+    }
+
+    public func systemWillSleep() {
+        guard let push else { return }
+        Task { await push.stop() }
+    }
+
+    public func systemDidWake() {
+        syncAll()
+        guard let push else { return }
+        Task { await push.restart() }
+    }
+
+    func configurePush() {
+        guard let services else { return }
+        let personal = config.accounts.first
+        guard config.push.enabled else { return stopPush(.disabled) }
+        guard let project = config.push.gcpProject, !project.isEmpty else {
+            return stopPush(PushStatus(.off, "Set [push] gcp_project in config.toml to turn on push; checking every few minutes."))
+        }
+        guard let personal, services.hasRefreshToken(personal.id), accounts.first?.status != .needsSignIn else {
+            return stopPush(PushStatus(.off, "Sign in to \(personal?.name ?? "the first account") to turn on push; checking every few minutes."))
+        }
+        let key = "\(project)|\(personal.id)"
+        if push == nil || key != pushKey {
+            stopPush(nil)
+            pushKey = key
+            let tokens = services.service(for: personal.id, limit: config.sync.recentMessages).tokens
+            let setup = PushSetup(client: PubSubClient(transport: services.transport, tokens: tokens), resources: PushResources(project: project))
+            push = PushCoordinator(
+                setup: setup,
+                cache: services.cache,
+                trigger: { [weak self] id in Task { @MainActor in self?.pushNotice(for: id) } },
+                report: { [weak self] status in Task { @MainActor in self?.pushStatus = status } }
+            )
+        }
+        let watched = config.accounts.filter { services.hasRefreshToken($0.id) }.map { account in
+            PushAccount(id: account.id, name: account.name, gmail: account.gmail, client: services.service(for: account.id, limit: config.sync.recentMessages).client)
+        }
+        guard let push else { return }
+        Task {
+            await push.setAccounts(watched)
+            await push.start()
+        }
+    }
+
+    private func stopPush(_ status: PushStatus?) {
+        if let push { Task { await push.stop() } }
+        push = nil
+        pushKey = nil
+        if let status { pushStatus = status }
+    }
+
+    private func pushNotice(for accountID: String) {
+        guard let account = accounts.first(where: { $0.id == accountID }), account.status != .signedOut, account.status != .needsSignIn else { return }
+        Log.push.debug("Notice for \(accountID, privacy: .public)")
+        requestSync(accountID)
+    }
+
+    func notifyArrivals(_ service: AccountService) async {
+        let arrivals = await service.engine.takeArrivals()
+        guard !arrivals.isEmpty, let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
+        let fresh = arrivals.filter { !notifiedIDs.contains("\(account.id)/\($0)") }
+        guard !fresh.isEmpty else { return }
+        let cache = service.engine.cache
+        let accountID = account.id
+        let messages = await Task.detached { (try? cache.messages(fresh, accountID: accountID)) ?? [] }.value
+        let mine = Set([account.gmail] + account.identities.map(\.address))
+        let selected = NewMailNotifications.select(messages, myAddresses: mine)
+        if notifiedIDs.count > 5000 { notifiedIDs.removeAll() }
+        notifiedIDs.formUnion(fresh.map { "\(accountID)/\($0)" })
+        let plan = NewMailNotifications.plan(selected, accountNames: [account.id: account.name])
+        guard !plan.isEmpty else { return }
+        Log.push.info("Notifying \(selected.count) new messages for \(accountID, privacy: .public)")
+        notifier?(plan)
     }
 }
 

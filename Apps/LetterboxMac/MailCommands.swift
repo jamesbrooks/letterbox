@@ -109,6 +109,11 @@ struct MailCommands: Commands {
             Button("Get New Mail") { mail?.syncAll() }
                 .keyboardShortcut(shortcut(.getNewMail))
                 .disabled(mail?.isConfigured != true)
+            if let simulate = mail?.services?.simulateNewMail {
+                Divider()
+                Button("Simulate New Mail (Demo)") { simulate() }
+                    .keyboardShortcut("m", modifiers: [.control, .command])
+            }
         }
         CommandMenu("Message") {
             Button("Reply") {}

@@ -90,6 +90,22 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
     private var spent: [String: [(Date, Double)]] = [:]
     private var limitErrors = 0
     public var historyPageSize = 500
+    private var watches: [String: String] = [:]
+    private var publisher: (@Sendable (_ topic: String, _ data: Data) -> Void)?
+
+    /// Called, like Gmail's push, with the topic and JSON notice whenever a watched mailbox changes.
+    public func setPublisher(_ publisher: @escaping @Sendable (_ topic: String, _ data: Data) -> Void) {
+        lock.withLock { self.publisher = publisher }
+    }
+
+    public func watchedTopic(for email: String) -> String? {
+        lock.withLock { watches[email] }
+    }
+
+    private func publishLocked(_ email: String) {
+        guard let topic = watches[email], let publisher, let historyID = accounts[email]?.historyID else { return }
+        publisher(topic, Data(#"{"emailAddress":"\#(email)","historyId":\#(historyID)}"#.utf8))
+    }
 
     public init() {}
 
@@ -134,6 +150,7 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             message.historyID = accounts[email]!.historyID
             accounts[email]!.messages[message.id] = message
             accounts[email]!.history.append(HistoryRecord(id: String(message.historyID), messagesAdded: [.init(message: ref(message))]))
+            publishLocked(email)
         }
     }
 
@@ -166,6 +183,7 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         if !added.isEmpty { record.labelsAdded = [.init(message: ref(message), labelIds: added)] }
         if !removed.isEmpty { record.labelsRemoved = [.init(message: ref(message), labelIds: removed)] }
         accounts[email]!.history.append(record)
+        publishLocked(email)
     }
 
     public func delete(_ id: String, in email: String) {
@@ -173,6 +191,7 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             guard let message = accounts[email]?.messages.removeValue(forKey: id) else { return }
             accounts[email]!.historyID += 1
             accounts[email]!.history.append(HistoryRecord(id: String(accounts[email]!.historyID), messagesDeleted: [.init(message: ref(message))]))
+            publishLocked(email)
         }
     }
 
@@ -204,6 +223,13 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         let body = request.httpBody.flatMap { try? JSONDecoder().decode(ModifyRequest.self, from: $0) }
         let threadMessageIDs = { (thread: String) in self.accounts[email]!.messages.values.filter { $0.threadID == thread }.map(\.id) }
         switch (parts.first, parts.count, parts.last) {
+        case ("watch", 1, _):
+            guard let topic = request.httpBody.flatMap({ try? JSONDecoder().decode(WatchRequest.self, from: $0) })?.topicName else {
+                return respond(url, 400, ["error": ["code": 400, "message": "topicName missing"]])
+            }
+            watches[email] = topic
+            let expiration = Int64(Date().addingTimeInterval(7 * 24 * 3600).timeIntervalSince1970 * 1000)
+            return respond(url, 200, WatchResponse(historyId: String(accounts[email]!.historyID), expiration: String(expiration)))
         case ("threads", 3, "modify"), ("threads", 3, "trash"), ("threads", 3, "untrash"):
             let ids = threadMessageIDs(parts[1])
             guard !ids.isEmpty else { return notFound(url) }

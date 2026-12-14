@@ -19,13 +19,44 @@ public enum DemoMail {
             let me = account.identities.first?.address ?? account.gmail
             server.seed(messages(index: index, me: me, count: messagesPerAccount, now: now), to: account.gmail)
         }
+        let pubsub = FakePubSubServer(fallback: server, pullWait: 50)
+        server.setPublisher { topic, data in pubsub.publish(topic: topic, data: data) }
+        let arrivals = Arrivals(server: server, accounts: accounts)
         return MailServices(
             cache: try MailCache.inMemory(),
-            transport: server,
+            transport: pubsub,
             tokenStore: tokens,
             oauth: OAuthConfiguration(clientID: "demo.apps.googleusercontent.com")!,
-            isDemo: true
+            isDemo: true,
+            simulateNewMail: { arrivals.deliver() }
         )
+    }
+
+    /// Delivers made-up new mail to the fake server, which pushes a notice like Gmail does.
+    final class Arrivals: @unchecked Sendable {
+        private let lock = NSLock()
+        private let server: FakeGmailServer
+        private let accounts: [AppConfig.Account]
+        private var count = 0
+        private let senders = [("Sam Lee <sam@example.net>", "Coffee tomorrow?", "Free at 10 if you are. The usual place?"),
+                               ("Priya Shah <priya@studio.example>", "Review requested: export fix", "Could you take a look before lunch? Two small changes."),
+                               ("Alex Morgan <alex@example.org>", "Photos from the weekend", "Uploaded the lot. The one of the dog is the best."),
+                               ("CI <ci@builds.example>", "Build failed on main", "Two tests failed in the export module.")]
+
+        init(server: FakeGmailServer, accounts: [AppConfig.Account]) {
+            self.server = server
+            self.accounts = accounts
+        }
+
+        func deliver() {
+            let (index, account) = lock.withLock {
+                count += 1
+                return (count, accounts[(count - 1) % accounts.count])
+            }
+            let (from, subject, text) = senders[(index - 1) % senders.count]
+            let me = account.identities.first?.address ?? account.gmail
+            server.add(FakeGmailServer.Message(id: "arrival-\(index)", labelIDs: ["INBOX", "UNREAD"], from: from, to: me, subject: subject, date: .now, text: text), to: account.gmail)
+        }
     }
 
     static func messages(index: Int, me: String, count: Int, now: Date) -> [FakeGmailServer.Message] {

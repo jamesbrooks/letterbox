@@ -99,6 +99,22 @@ struct SyncStateRecord: Codable, FetchableRecord, PersistableRecord {
     var lastSync: Date?
     var windowComplete = false
     var inboxUnread: Int?
+    var watchTopic: String?
+    var watchExpiration: Date?
+    var watchRenewedAt: Date?
+}
+
+/// When an account's Gmail watch was last renewed, for which topic, and when it lapses.
+public struct WatchState: Equatable, Sendable {
+    public var topic: String
+    public var renewedAt: Date
+    public var expiration: Date
+
+    public init(topic: String, renewedAt: Date, expiration: Date) {
+        self.topic = topic
+        self.renewedAt = renewedAt
+        self.expiration = expiration
+    }
 }
 
 public final class MailCache: Sendable {
@@ -206,6 +222,13 @@ public final class MailCache: Sendable {
             }
             try db.alter(table: "syncState") { t in t.add(column: "inboxUnread", .integer) }
         }
+        migrator.registerMigration("v4-watch") { db in
+            try db.alter(table: "syncState") { t in
+                t.add(column: "watchTopic", .text)
+                t.add(column: "watchExpiration", .datetime)
+                t.add(column: "watchRenewedAt", .datetime)
+            }
+        }
         return migrator
     }
 
@@ -233,6 +256,24 @@ public final class MailCache: Sendable {
         try writer.write { db in
             var record = try SyncStateRecord.fetchOne(db, key: accountID) ?? SyncStateRecord(accountID: accountID)
             record.windowComplete = true
+            try record.save(db)
+        }
+    }
+
+    public func watchState(for accountID: String) throws -> WatchState? {
+        try writer.read { db in
+            guard let record = try SyncStateRecord.fetchOne(db, key: accountID), let topic = record.watchTopic,
+                  let renewedAt = record.watchRenewedAt, let expiration = record.watchExpiration else { return nil }
+            return WatchState(topic: topic, renewedAt: renewedAt, expiration: expiration)
+        }
+    }
+
+    public func setWatchState(_ state: WatchState, for accountID: String) throws {
+        try writer.write { db in
+            var record = try SyncStateRecord.fetchOne(db, key: accountID) ?? SyncStateRecord(accountID: accountID)
+            record.watchTopic = state.topic
+            record.watchRenewedAt = state.renewedAt
+            record.watchExpiration = state.expiration
             try record.save(db)
         }
     }
@@ -333,6 +374,12 @@ public final class MailCache: Sendable {
     public func thread(_ threadID: String, accountID: String) throws -> [CachedMessage] {
         try writer.read { db in
             try CachedMessage.filter(Column("accountID") == accountID && Column("threadID") == threadID).order(Column("date")).fetchAll(db)
+        }
+    }
+
+    public func messages(_ messageIDs: [String], accountID: String) throws -> [CachedMessage] {
+        try writer.read { db in
+            try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).fetchAll(db)
         }
     }
 

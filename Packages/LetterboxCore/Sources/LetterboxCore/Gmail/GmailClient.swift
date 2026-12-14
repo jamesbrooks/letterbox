@@ -37,6 +37,20 @@ struct ModifyRequest: Codable {
     var removeLabelIds: [String]
 }
 
+struct WatchRequest: Codable {
+    var topicName: String
+}
+
+public struct WatchResponse: Codable, Sendable, Equatable {
+    public var historyId: String
+    /// Milliseconds since 1970, as a string.
+    public var expiration: String
+
+    public var expirationDate: Date? {
+        Double(expiration).map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+}
+
 public struct GmailClient: Sendable {
     public static let baseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
     public static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID"]
@@ -112,6 +126,16 @@ public struct GmailClient: Sendable {
         for start in stride(from: 0, to: messageIDs.count, by: 1000) {
             let ids = Array(messageIDs[start ..< min(start + 1000, messageIDs.count)])
             _ = try await send(post("messages/batchModify", ModifyRequest(ids: ids, addLabelIds: adding, removeLabelIds: removing)))
+        }
+    }
+
+    /// Asks Gmail to publish a notice to the Pub/Sub topic whenever this mailbox changes; lapses after 7 days.
+    public func watch(topic: String) async throws -> WatchResponse {
+        let data = try await send(post("watch", WatchRequest(topicName: topic)))
+        do {
+            return try JSONDecoder().decode(WatchResponse.self, from: data)
+        } catch {
+            throw GmailError.decoding("WatchResponse: \(error)")
         }
     }
 

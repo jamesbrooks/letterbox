@@ -27,10 +27,13 @@ public final class MailServices: Sendable {
     public let oauth: OAuthClient
     public let isDemo: Bool
     public let actions: ActionQueue
+    /// Demo mode only: makes the fake server receive a new message.
+    public let simulateNewMail: (@Sendable () -> Void)?
     private let state: Locked<[String: AccountService]>
     private let bodyLimit = Locked(200 * 1_048_576)
 
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, isDemo: Bool = false) {
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil) {
+        self.simulateNewMail = simulateNewMail
         self.cache = cache
         self.transport = transport
         self.tokenStore = tokenStore

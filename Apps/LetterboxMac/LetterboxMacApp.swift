@@ -11,6 +11,7 @@ struct LetterboxMacApp: App {
 
     init() {
         Log.ui.info("Launching")
+        Notifier.shared.install()
     }
 
     var body: some Scene {
@@ -72,10 +73,17 @@ final class AppModel {
     }
 
     private func start(config: AppConfig) {
+        mail.notifier = { Notifier.shared.post($0) }
+        Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }
         mail.apply(config)
+        if mail.isConfigured { Notifier.shared.requestAuthorization() }
+        observeDockBadge()
         let center = NSWorkspace.shared.notificationCenter
+        observers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mail.systemWillSleep() }
+        })
         observers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.mail.syncAll() }
+            MainActor.assumeIsolated { self?.mail.systemDidWake() }
         })
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.mail.syncAll() }
@@ -88,6 +96,18 @@ final class AppModel {
             Task { @MainActor in self?.mail.setNetworkAvailable(available) }
         }
         pathMonitor.start(queue: .global(qos: .utility))
+    }
+
+    /// Keeps the Dock badge on the unified Inbox count, even with the window closed.
+    private func observeDockBadge() {
+        let label = withObservationTracking {
+            mail.dockBadgeLabel
+        } onChange: { @Sendable [weak self] in
+            Task { @MainActor in self?.observeDockBadge() }
+        }
+        guard NSApp.dockTile.badgeLabel != label else { return }
+        NSApp.dockTile.badgeLabel = label
+        Log.ui.debug("Dock badge \(label ?? "cleared", privacy: .public)")
     }
 }
 
