@@ -2,6 +2,8 @@ import Foundation
 
 public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
     case today, yesterday, previous7Days, previous30Days, older
+    /// Search results Gmail found beyond the cache; not a day group, but listed after them under its own header.
+    case gmailResults
 
     public var title: String {
         switch self {
@@ -10,6 +12,7 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         case .previous7Days: "Previous 7 Days"
         case .previous30Days: "Previous 30 Days"
         case .older: "Older"
+        case .gmailResults: "Older results from Gmail"
         }
     }
 
@@ -61,7 +64,7 @@ public struct DayGrouping: Sendable {
             case .today: time.string(from: date)
             case .yesterday: "Yesterday"
             case .previous7Days: weekday.string(from: date)
-            case .previous30Days, .older: short.string(from: date)
+            case .previous30Days, .older, .gmailResults: short.string(from: date)
             }
         }
     }

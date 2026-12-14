@@ -543,6 +543,9 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             let wanted = String(query.dropFirst("rfc822msgid:".count)).trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
             return messages.filter { $0.rfcMessageID?.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")) == wanted }
         }
+        if let query, !query.isEmpty, !query.contains(" OR ") || query.contains("\"") {
+            return messages.filter { Self.matches($0, SearchQuery(query), labels: account.labels) }
+        }
         if let query, !query.isEmpty {
             let wanted = query.components(separatedBy: " OR ").map { term -> String in
                 switch term.trimmingCharacters(in: .whitespaces).lowercased() {
@@ -558,6 +561,29 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
             messages = messages.filter { message in wanted.contains(where: message.labelIDs.contains) }
         }
         return messages
+    }
+
+    /// A rough stand-in for Gmail search: whole words, the operators Letterbox parses, Bin and Spam left out unless asked for.
+    static func matches(_ message: Message, _ query: SearchQuery, labels: [GmailLabel]) -> Bool {
+        if !query.includesBinAndSpam && (message.labelIDs.contains("TRASH") || message.labelIDs.contains("SPAM")) { return false }
+        if !query.requiredLabels.allSatisfy(message.labelIDs.contains) || query.excludedLabels.contains(where: message.labelIDs.contains) { return false }
+        for name in query.labelNames {
+            let ids = labels.filter { SearchQuery.labelKey($0.name) == SearchQuery.labelKey(name) }.map(\.id)
+            if !ids.contains(where: message.labelIDs.contains) { return false }
+        }
+        if query.hasAttachment && !message.attachments.contains(where: { $0.contentID == nil }) { return false }
+        if let before = query.before, message.date >= before { return false }
+        if let after = query.after, message.date < after { return false }
+        let fields: [SearchQuery.Field: Set<String>] = [
+            .subject: Set(SearchQuery.tokens(message.subject)),
+            .sender: Set(SearchQuery.tokens(message.from)),
+            .recipients: Set(SearchQuery.tokens(message.to + " " + message.cc)),
+            .any: Set(SearchQuery.tokens([message.subject, message.from, message.to, message.cc, message.text ?? "", message.html.map(SearchText.strip) ?? ""].joined(separator: " "))),
+        ]
+        return query.terms.allSatisfy { term in
+            let found = term.tokens.allSatisfy { fields[term.field]?.contains($0) == true }
+            return term.negated ? !found : found
+        }
     }
 
     private func threadMessages(_ account: Account, _ threadID: String) -> [Message] {
@@ -609,7 +635,8 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         if let inReplyTo = message.inReplyTo { headers.append(GmailHeader(name: "In-Reply-To", value: inReplyTo)) }
         if let references = message.references { headers.append(GmailHeader(name: "References", value: references)) }
         if format == "metadata" {
-            result.payload = GmailPart(mimeType: "multipart/mixed", headers: headers)
+            let type = message.attachments.contains { $0.contentID == nil } ? "multipart/mixed" : message.html != nil ? "multipart/alternative" : "text/plain"
+            result.payload = GmailPart(mimeType: type, headers: headers)
             return result
         }
         var alternatives: [GmailPart] = []

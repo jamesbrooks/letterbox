@@ -28,7 +28,16 @@ final class KeyMonitor {
             window.sendEvent(event)
             return true
         }
-        guard window.identifier?.rawValue.hasPrefix("main") == true, let action = model.shortcuts.action(for: pressed) else { return false }
+        guard window.identifier?.rawValue.hasPrefix("main") == true else { return false }
+        if pressed == Shortcut(key: .returnKey, modifiers: []), model.isSearchFocused, model.mail.isSearching, window.firstResponder is NSText {
+            model.focusList(selectingFirst: true)
+            return true
+        }
+        if pressed == Shortcut(key: .escape, modifiers: []), model.mail.isSearching, !(window.firstResponder is NSText) {
+            model.mail.endSearch()
+            return true
+        }
+        guard let action = model.shortcuts.action(for: pressed) else { return false }
         if pressed.modifiers.subtracting(.shift).isEmpty, window.firstResponder is NSText { return false }
         return model.perform(action)
     }

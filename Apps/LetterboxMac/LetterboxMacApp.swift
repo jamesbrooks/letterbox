@@ -64,6 +64,8 @@ final class AppModel {
     @ObservationIgnored let composeWindows = ComposeWindows()
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
+    /// Bumped to move keyboard focus to the message list.
+    var listFocusRequest = ListFocusRequest()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let keyMonitor = KeyMonitor()
@@ -93,6 +95,7 @@ final class AppModel {
         composeWindows.model = self
         mail.notifier = { Notifier.shared.post($0) }
         Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }
+        mail.searchAllMailboxes = UserDefaults.standard.object(forKey: UIStateKey.searchAllMailboxes) as? Bool ?? true
         mail.apply(config)
         keyMonitor.install(for: self)
         if mail.isConfigured { Notifier.shared.requestAuthorization() }
@@ -117,6 +120,11 @@ final class AppModel {
         pathMonitor.start(queue: .global(qos: .utility))
     }
 
+    func focusList(selectingFirst: Bool) {
+        if selectingFirst, mail.listSelection.isEmpty, let first = mail.rowIDs.first { mail.listSelection.select(first) }
+        listFocusRequest = ListFocusRequest(token: listFocusRequest.token + 1)
+    }
+
     /// Keeps the Dock badge on the unified Inbox count, even with the window closed.
     private func observeDockBadge() {
         let label = withObservationTracking {
@@ -133,4 +141,9 @@ final class AppModel {
 enum UIStateKey {
     static let sidebarCollapsed = "sidebarCollapsed"
     static let expandedAccounts = "expandedAccounts"
+    static let searchAllMailboxes = "searchAllMailboxes"
+}
+
+struct ListFocusRequest: Equatable {
+    var token = 0
 }

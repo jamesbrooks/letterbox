@@ -99,12 +99,26 @@ public final class MailStore {
     public private(set) var undoableSend: OutboxSummary?
     /// An SMTP server that needs its password before queued mail can go.
     public var passwordNeeded: (server: String, username: String)?
+    /// What's typed in the search field; the list shows results while it isn't blank.
+    public var searchText = "" {
+        didSet { if searchText != oldValue { searchTextChanged() } }
+    }
+    /// Search every mailbox of both accounts (Mail's "All Mailboxes"), or only the selected one.
+    public var searchAllMailboxes = true {
+        didSet { if searchAllMailboxes != oldValue { restartSearch() } }
+    }
+    public internal(set) var gmailSearch = GmailSearchStatus.idle
+    /// Wait after the last keystroke before asking Gmail.
+    @ObservationIgnored public var gmailSearchDelay: Duration = .milliseconds(400)
+    @ObservationIgnored var search: SearchSession?
+    @ObservationIgnored var searchTasks = SearchTasks()
+    @ObservationIgnored var selectionBeforeSearch: ListSelection?
 
     public let services: MailServices?
     public var isConfigured: Bool { services != nil }
     public var isDemo: Bool { services?.isDemo ?? false }
 
-    @ObservationIgnored private var config = AppConfig()
+    @ObservationIgnored var config = AppConfig()
     @ObservationIgnored private var grouping = DayGrouping()
     @ObservationIgnored private var labelMessages: [CachedMessage] = []
     @ObservationIgnored private var observation: Task<Void, Never>?
@@ -142,6 +156,10 @@ public final class MailStore {
             try? await services.outbox.recover()
         }
         observeOutbox(services)
+        let cache = services.cache
+        Task.detached(priority: .background) {
+            while ((try? cache.indexBodiesWithoutText()) ?? 0) > 0 {}
+        }
     }
 
     // MARK: Config and lifecycle
@@ -188,6 +206,7 @@ public final class MailStore {
                     self.snapshot = snapshot
                     self.hasLoadedCache = true
                     self.rebuildList()
+                    if self.search != nil { self.runLocalSearch() }
                 }
             } catch {
                 Log.sync.error("Cache observation stopped: \(error.localizedDescription, privacy: .public)")
@@ -349,7 +368,7 @@ public final class MailStore {
             return nil
         }
         let targets = conversations.map { conversation in
-            ActionTarget(conversation, messages: labelMessages.filter { $0.accountID == conversation.accountID && $0.threadID == conversation.threadID })
+            ActionTarget(conversation, messages: search?.older[conversation.thread] ?? labelMessages.filter { $0.accountID == conversation.accountID && $0.threadID == conversation.threadID })
         }
         do {
             let receipt = try await services.actions.enqueue(action, targets: targets)
@@ -427,6 +446,7 @@ public final class MailStore {
     }
 
     private func applyInMemory(_ effects: [String: [MessageChange]]) {
+        if search?.applyToOlder(effects) == true { rebuildList() }
         guard case .label(let accountID, _) = selection, let changes = effects[accountID], !changes.isEmpty else { return }
         let byID = Dictionary(changes.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
         labelMessages = labelMessages.map { message in
@@ -519,6 +539,12 @@ public final class MailStore {
     }
 
     public var title: String {
+        if search != nil { return "Searching \(searchAllMailboxes ? "All Mailboxes" : mailboxTitle)" }
+        return mailboxTitle
+    }
+
+    /// The selected mailbox's name, also offered as the search scope.
+    public var mailboxTitle: String {
         switch selection {
         case .unified(let mailbox): mailbox.title
         case .account(let id, let mailbox): "\(mailbox.title) – \(accounts.first { $0.id == id }?.name ?? id)"
@@ -556,6 +582,10 @@ public final class MailStore {
     }
 
     private func selectionChanged() {
+        if search != nil {
+            selectionBeforeSearch = nil
+            searchText = ""
+        }
         labelTask?.cancel()
         labelMessages = []
         listSelection.clear()
@@ -577,18 +607,32 @@ public final class MailStore {
         rebuildList()
     }
 
-    private func rebuildList() {
+    func rebuildList() {
         let conversations: [Conversation]
-        switch selection {
-        case .unified(let mailbox): conversations = snapshot.conversations(mailbox, accountID: nil)
-        case .account(let id, let mailbox): conversations = snapshot.conversations(mailbox, accountID: id)
-        case .label(_, let label): conversations = Conversation.build(from: labelMessages, labelID: label.id)
+        var older: [Conversation] = []
+        if let search {
+            conversations = search.local
+            older = search.olderConversations()
+        } else {
+            switch selection {
+            case .unified(let mailbox): conversations = snapshot.conversations(mailbox, accountID: nil)
+            case .account(let id, let mailbox): conversations = snapshot.conversations(mailbox, accountID: id)
+            case .label(_, let label): conversations = Conversation.build(from: labelMessages, labelID: label.id)
+            }
         }
-        let shown = unreadOnly ? conversations.filter { $0.isUnread || keepVisible.contains($0.id) || listSelection.contains($0.id) } : conversations
+        let visible = { (list: [Conversation]) in
+            self.unreadOnly ? list.filter { $0.isUnread || self.keepVisible.contains($0.id) || self.listSelection.contains($0.id) } : list
+        }
+        let local = visible(conversations)
+        older = visible(older)
+        let shown = local + older
         grouping.now = .now
         let label = grouping.timeLabeler()
-        let newSections = grouping.sections(shown, date: \.date).map { section in
+        var newSections = grouping.sections(local, date: \.date).map { section in
             ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group) })
+        }
+        if !older.isEmpty {
+            newSections.append(ListSection(group: .gmailResults, rows: older.map { ListRow(conversation: $0, time: label($0.date), group: .gmailResults) }))
         }
         if newSections != sections { sections = newSections }
         if !loggedFirstList && !newSections.isEmpty {
@@ -732,6 +776,7 @@ extension MailStore {
 extension MailStore {
     /// Shows a conversation from a notification: the unified Inbox with that conversation selected.
     public func open(conversationID: String?) {
+        if search != nil { endSearch(restoringSelection: false) }
         if selection != .unified(.inbox) { selection = .unified(.inbox) }
         guard let conversationID else { return }
         if unreadOnly, conversationsByID[conversationID] == nil { unreadOnly = false }

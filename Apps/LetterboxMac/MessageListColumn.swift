@@ -44,6 +44,10 @@ struct MessageListColumn: View {
                 .foregroundStyle(filtering ? theme.color(.accent) : theme.color(.secondaryText))
             }
 
+            if let mail, mail.isSearching {
+                SearchScopeBar(mail: mail)
+            }
+
             if let mail, let notice = mail.notice {
                 NoticeBanner(text: notice) { mail.notice = nil }
             }
@@ -65,6 +69,14 @@ struct MessageListColumn: View {
 
     private var countLine: String {
         guard let mail else { return " " }
+        if mail.isSearching {
+            let results = "\(mail.listCount) \(mail.listCount == 1 ? "result" : "results")"
+            switch mail.gmailSearch {
+            case .searching: return results + " · Searching Gmail…"
+            case .failed(let reason): return results + " · " + reason
+            default: return results
+            }
+        }
         return "\(mail.listCount) \(mail.listCount == 1 ? "message" : "messages"), \(mail.listUnread) unread"
     }
 
@@ -74,9 +86,11 @@ struct MessageListColumn: View {
                 EmptyState(title: "Not Connected to Google", detail: "Letterbox needs a Google OAuth client ID. Follow docs/setup/google-cloud.md, put the ID in Config/Local.xcconfig and rebuild.")
             } else if !mail.sections.isEmpty {
                 if let model {
-                    MessageTable(sections: mail.sections, selection: mail.listSelection, mail: mail, model: model)
+                    MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, focusRequest: model.listFocusRequest, mail: mail, model: model)
                         .id(mail.selection)
                 }
+            } else if mail.isSearching {
+                EmptyState(title: mail.gmailSearch == .searching || mail.gmailSearch == .idle ? "Searching…" : "No Results", detail: "")
             } else if mail.isLoadingList || (mail.accounts.contains { $0.isSyncing } && mail.listCount == 0) {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if mail.accounts.allSatisfy({ $0.status == .signedOut }) {
@@ -87,6 +101,44 @@ struct MessageListColumn: View {
         } else {
             Color.clear
         }
+    }
+}
+
+/// Mail's search scope: every mailbox of both accounts, or only the one selected.
+private struct SearchScopeBar: View {
+    @Environment(\.theme) private var theme
+    let mail: MailStore
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Search:")
+                .font(.system(size: 11.5))
+                .foregroundStyle(theme.color(.secondaryText))
+            chip("All Mailboxes", selected: mail.searchAllMailboxes) { choose(true) }
+            chip(mail.mailboxTitle, selected: !mail.searchAllMailboxes) { choose(false) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 30)
+        .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
+    }
+
+    private func choose(_ all: Bool) {
+        mail.searchAllMailboxes = all
+        UserDefaults.standard.set(all, forKey: UIStateKey.searchAllMailboxes)
+    }
+
+    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(selected ? theme.color(.searchField) : .clear, in: Capsule())
+                .foregroundStyle(selected ? theme.color(.text) : theme.color(.secondaryText))
+        }
+        .buttonStyle(.plain)
     }
 }
 

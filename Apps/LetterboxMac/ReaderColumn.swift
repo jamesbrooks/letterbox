@@ -5,7 +5,6 @@ import SwiftUI
 struct ReaderColumn: View {
     @Environment(\.theme) private var theme
     @Environment(ConfigStore.self) private var configStore
-    @State private var search = ""
     @FocusState private var searchFocused: Bool
     let model: AppModel?
 
@@ -64,12 +63,22 @@ struct ReaderColumn: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(theme.color(.secondaryText))
-            TextField("Search mail", text: $search)
+            TextField("Search mail", text: Binding(get: { mail?.searchText ?? "" }, set: { mail?.searchText = $0 }))
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
                 .focused($searchFocused)
+                .disabled(mail?.isConfigured != true)
                 .onChange(of: searchFocused) { _, focused in model?.isSearchFocused = focused }
                 .onChange(of: model?.searchRequests) { _, _ in searchFocused = true }
+                .onExitCommand { endSearch() }
+            if mail?.searchText.isEmpty == false {
+                Button(action: endSearch) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(theme.color(.secondaryText))
+                }
+                .buttonStyle(.plain)
+                .help("Clear Search")
+            }
         }
         .padding(.horizontal, 12)
         .frame(minWidth: 240, maxWidth: 400)
@@ -79,6 +88,11 @@ struct ReaderColumn: View {
 }
 
 extension ReaderColumn {
+    private func endSearch() {
+        mail?.endSearch()
+        model?.focusList(selectingFirst: false)
+    }
+
     private var flagged: Bool { mail?.selectionIsFlagged == true }
 
     private func shortcut(_ action: ShortcutAction) -> String {

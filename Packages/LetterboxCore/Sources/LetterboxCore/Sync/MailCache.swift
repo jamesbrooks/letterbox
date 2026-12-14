@@ -17,6 +17,8 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var fromName: String
     public var fromAddress: String
     public var rfcMessageID: String?
+    /// The message is `multipart/mixed`, which is how Gmail's metadata shows real attachments.
+    public var hasAttachment = false
 
     public var id: String { "\(accountID)/\(messageID)" }
     public var isUnread: Bool { labelIDs.contains("UNREAD") }
@@ -38,6 +40,8 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         fromName = from?.displayName ?? ""
         fromAddress = from?.address ?? ""
         rfcMessageID = headers?.header("Message-ID")
+        let type = headers?.mimeType ?? headers?.header("Content-Type") ?? ""
+        hasAttachment = type.lowercased().hasPrefix("multipart/mixed")
     }
 
     static func unescape(_ snippet: String) -> String {
@@ -63,6 +67,8 @@ public struct CachedBody: Codable, Sendable, Equatable, FetchableRecord, Persist
     public var inlineImages: [String: String]
     public var size: Int
     public var lastAccess: Date
+    /// Body text for the search index; HTML stripped.
+    public var plainText: String?
 
     public init(accountID: String, messageID: String, html: String?, text: String?, attachments: [AttachmentInfo], inlineImages: [String: String], lastAccess: Date) {
         self.accountID = accountID
@@ -73,6 +79,7 @@ public struct CachedBody: Codable, Sendable, Equatable, FetchableRecord, Persist
         self.inlineImages = inlineImages
         size = (html?.utf8.count ?? 0) + (text?.utf8.count ?? 0) + inlineImages.values.reduce(0) { $0 + $1.utf8.count }
         self.lastAccess = lastAccess
+        plainText = SearchText.plain(html: html, text: text)
     }
 }
 
@@ -235,6 +242,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v6-contacts") { db in
             try createContacts(db)
         }
+        migrator.registerMigration("v7-search") { db in
+            try createSearchIndex(db)
+        }
         return migrator
     }
 
@@ -323,7 +333,7 @@ public final class MailCache: Sendable {
 
     public func deleteThreads(notIn keep: Set<String>, for accountID: String) throws {
         try writer.write { db in
-            let keep = keep.union(try Self.pendingThreadIDs(db, accountID: accountID))
+            let keep = keep.union(try Self.pendingThreadIDs(db, accountID: accountID)).union(try Self.recentlyOpenedThreadIDs(db, accountID: accountID, now: .now))
             try CachedMessage.filter(Column("accountID") == accountID && !keep.contains(Column("threadID"))).deleteAll(db)
             try ThreadRecord.filter(Column("accountID") == accountID && !keep.contains(Column("threadID"))).deleteAll(db)
         }
@@ -351,7 +361,7 @@ public final class MailCache: Sendable {
             return
         }
         for message in messages { try CachedMessage(accountID: accountID, message: message).save(db) }
-        try ThreadRecord(accountID: accountID, threadID: thread.id, historyID: thread.historyId).save(db)
+        try db.execute(sql: "INSERT INTO thread(accountID, threadID, historyID) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET historyID = excluded.historyID", arguments: [accountID, thread.id, thread.historyId])
     }
 
     public func deleteMessage(_ messageID: String, for accountID: String) throws {
@@ -403,8 +413,22 @@ public final class MailCache: Sendable {
         ValueObservation.tracking { db in try CachedMessage.fetchAll(db) }.values(in: writer)
     }
 
-    /// Keeps threads with a window label, newest first, until `limit` messages; deletes the rest.
-    public func prune(accountID: String, limit: Int) throws {
+    /// How long a thread opened in the reader stays cached after it leaves the window (archived, or an older search result).
+    public static let openedThreadRetention: TimeInterval = 7 * 86400
+
+    /// Records that the reader opened a thread, so pruning keeps it for a while even outside the window.
+    public func markOpened(threadID: String, accountID: String, at date: Date = .now) throws {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE thread SET openedAt = ? WHERE accountID = ? AND threadID = ?", arguments: [date, accountID, threadID])
+        }
+    }
+
+    static func recentlyOpenedThreadIDs(_ db: Database, accountID: String, now: Date) throws -> Set<String> {
+        Set(try String.fetchAll(db, sql: "SELECT threadID FROM thread WHERE accountID = ? AND openedAt > ?", arguments: [accountID, now.addingTimeInterval(-openedThreadRetention)]))
+    }
+
+    /// Keeps threads with a window label, newest first, until `limit` messages, plus threads opened in the last week; deletes the rest.
+    public func prune(accountID: String, limit: Int, now: Date = .now) throws {
         try writer.write { db in
             let messages = try CachedMessage.filter(Column("accountID") == accountID).fetchAll(db)
             let byThread = Dictionary(grouping: messages, by: \.threadID)
@@ -412,7 +436,7 @@ public final class MailCache: Sendable {
                 .filter { _, messages in messages.contains { $0.labelIDs.contains(where: SyncEngine.windowLabels.contains) } }
                 .map { (thread: $0.key, latest: $0.value.map(\.date).max()!, count: $0.value.count) }
                 .sorted { $0.latest > $1.latest }
-            var keep = try Self.pendingThreadIDs(db, accountID: accountID)
+            var keep = try Self.pendingThreadIDs(db, accountID: accountID).union(try Self.recentlyOpenedThreadIDs(db, accountID: accountID, now: now))
             var total = 0
             for entry in ranked where total < limit {
                 keep.insert(entry.thread)

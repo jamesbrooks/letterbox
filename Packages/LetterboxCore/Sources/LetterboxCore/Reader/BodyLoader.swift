@@ -46,8 +46,15 @@ public struct BodyLoader: Sendable {
         self.limitBytes = limitBytes
     }
 
+    /// The thread from the cache; a thread that isn't cached (an older search result, a label view) is fetched and cached first.
     @concurrent public func thread(accountID: String, threadID: String) async throws -> [CachedMessage] {
-        try cache.thread(threadID, accountID: accountID)
+        var cached = try cache.thread(threadID, accountID: accountID)
+        if cached.isEmpty, let client = clients(accountID) {
+            try cache.replaceThread(try await client.thread(id: threadID, format: .metadata), for: accountID)
+            cached = try cache.thread(threadID, accountID: accountID)
+        }
+        if !cached.isEmpty { try cache.markOpened(threadID: threadID, accountID: accountID) }
+        return cached
     }
 
     @concurrent public func load(_ message: CachedMessage, palette: ReaderPalette) async throws -> LoadedBody {

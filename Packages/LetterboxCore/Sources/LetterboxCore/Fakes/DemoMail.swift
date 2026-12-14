@@ -167,6 +167,18 @@ public enum DemoMail {
             generated += 1
             minutes += Double(20 + (generated * 37) % 180) * (generated < 40 ? 1 : 1.6)
         }
+        let archived = index == 0
+            ? [("Builder <quotes@builder.example>", "Kitchen quote", "Quote for the kitchen benchtop and splashback, valid 30 days."),
+               ("Mum <mum@example.net>", "Pavlova recipe", "Here's Nana's pavlova recipe, as promised. Don't open the oven!"),
+               ("Harbour Air <bookings@harbourair.example>", "Your booking is confirmed", "Perth to Sydney. Booking reference: TR4K9P"),
+               ("Bank <alerts@bank.example>", "Annual statement", "Your annual statement is ready to view.")]
+            : [("Dana Cole <dana@client.example>", "Invoice for the website rebuild", "Attached is the invoice for phase one of the website rebuild."),
+               ("Ops <ops@studio.example>", "Incident review: payments outage", "Root cause was an expired certificate on the payments proxy."),
+               ("Priya Shah <priya@studio.example>", "Export design notes", "First pass at the export design, comments welcome.")]
+        for number in 0 ..< 120 {
+            let (from, subject, text) = archived[number % archived.count]
+            add("old\(number)", labels: number % 5 == 0 ? ["Label_1"] : [], from: from, subject: "\(subject) \(2025 - number / 20)", minutesAgo: day * (400 + Double(number) * 15), text: text)
+        }
         return list
     }
 

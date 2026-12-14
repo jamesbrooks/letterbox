@@ -7,6 +7,9 @@ struct MessageTable: NSViewRepresentable {
     @Environment(\.theme) private var theme
     let sections: [ListSection]
     let selection: ListSelection
+    /// Search words to highlight in rows.
+    let highlights: [String]
+    let focusRequest: ListFocusRequest
     let mail: MailStore
     let model: AppModel
 
@@ -87,6 +90,8 @@ struct MessageTable: NSViewRepresentable {
         private var pinnedTitle: String?
         var pinned: HeaderCellView?
         private var scrollObserver: NSObjectProtocol?
+        private var highlights: [String] = []
+        private var focusToken: Int
 
         func observeScrolling(_ scroll: NSScrollView) {
             scroll.contentView.postsBoundsChangedNotifications = true
@@ -117,6 +122,7 @@ struct MessageTable: NSViewRepresentable {
 
         init(_ parent: MessageTable) {
             self.parent = parent
+            focusToken = parent.focusRequest.token
             super.init()
             contextMenu.delegate = self
         }
@@ -171,7 +177,9 @@ struct MessageTable: NSViewRepresentable {
             theme = parent.theme
             table.backgroundColor = NSColor(parent.theme.color(.list))
             table.enclosingScrollView?.backgroundColor = table.backgroundColor
-            if force || themeChanged || newItems != items {
+            let highlightsChanged = highlights != parent.highlights
+            highlights = parent.highlights
+            if force || themeChanged || highlightsChanged || newItems != items {
                 items = newItems
                 let focusChanged = selection.focus != parent.selection.focus
                 selection = parent.selection
@@ -188,6 +196,10 @@ struct MessageTable: NSViewRepresentable {
                 refreshVisible()
                 syncSelection()
                 if focusChanged, let row = index(of: selection.focus) { reveal(row) }
+            }
+            if parent.focusRequest.token != focusToken {
+                focusToken = parent.focusRequest.token
+                table.window?.makeFirstResponder(table)
             }
         }
 
@@ -221,7 +233,7 @@ struct MessageTable: NSViewRepresentable {
             for index in visible.lowerBound ..< visible.upperBound {
                 guard case .row(let row) = items[index],
                       let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MessageCellView else { continue }
-                cell.configure(row, isSelected: selection.contains(row.id), theme: parent.theme)
+                cell.configure(row, isSelected: selection.contains(row.id), highlights: highlights, theme: parent.theme)
             }
         }
 
@@ -257,7 +269,8 @@ struct MessageTable: NSViewRepresentable {
                 return cell
             case .row(let item):
                 let cell = tableView.makeView(withIdentifier: MessageCellView.identifier, owner: nil) as? MessageCellView ?? MessageCellView()
-                cell.configure(item, isSelected: selection.contains(item.id), theme: parent.theme)
+                cell.configure(item, isSelected: selection.contains(item.id), highlights: highlights, theme: parent.theme)
+                if row == items.count - 1 { parent.mail.reachedEndOfList() }
                 return cell
             }
         }
@@ -356,7 +369,8 @@ final class ListTableView: NSTableView {
         super.viewDidMoveToWindow()
         guard let window else { return }
         window.initialFirstResponder = self
-        window.makeFirstResponder(self)
+        // Take focus as Mail does, but not from the search field while results appear.
+        if coordinator?.parent.mail.isSearching != true { window.makeFirstResponder(self) }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -451,13 +465,14 @@ final class MessageCellView: NSTableCellView {
     override var isOpaque: Bool { true }
     override var isFlipped: Bool { true }
 
-    func configure(_ row: ListRow, isSelected: Bool, theme: Theme) {
+    func configure(_ row: ListRow, isSelected: Bool, highlights: [String], theme: Theme) {
         let conversation = row.conversation
         fill = isSelected ? theme[.rowSelection].nsColor : theme[.list].nsColor
         let primary = isSelected ? theme[.rowSelectionText].nsColor : theme[.text].nsColor
         let secondary = isSelected ? theme[.rowSelectionSecondaryText].nsColor : theme[.secondaryText].nsColor
         layer?.backgroundColor = fill.cgColor
         for field in [sender, time, subject, count, snippet] { field.backgroundColor = fill }
+        let mark = isSelected ? NSColor.white.withAlphaComponent(0.28) : theme[.accent].nsColor.withAlphaComponent(0.28)
         sender.stringValue = conversation.sender
         sender.textColor = primary
         time.stringValue = row.time
@@ -468,12 +483,33 @@ final class MessageCellView: NSTableCellView {
         count.textColor = isSelected ? primary : theme[.threadCount].nsColor
         snippet.stringValue = conversation.snippet
         snippet.textColor = secondary
+        if !highlights.isEmpty {
+            for field in [sender, subject, snippet] { field.attributedStringValue = Self.highlighted(field, highlights, mark) }
+        }
         dot.isHidden = !conversation.isUnread || isSelected
         flag.isHidden = !conversation.isFlagged
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
         setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
         needsLayout = true
+    }
+
+    /// The field's text with every word starting with a search term marked, as Mail does.
+    private static func highlighted(_ field: NSTextField, _ terms: [String], _ mark: NSColor) -> NSAttributedString {
+        let text = field.stringValue
+        let result = NSMutableAttributedString(string: text, attributes: [.font: field.font as Any, .foregroundColor: field.textColor as Any])
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = field.lineBreakMode
+        result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
+        for term in terms {
+            var searchRange = text.startIndex ..< text.endIndex
+            while let found = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: searchRange) {
+                let atWordStart = found.lowerBound == text.startIndex || !text[text.index(before: found.lowerBound)].isLetter && !text[text.index(before: found.lowerBound)].isNumber
+                if atWordStart { result.addAttribute(.backgroundColor, value: mark, range: NSRange(found, in: text)) }
+                searchRange = found.upperBound ..< text.endIndex
+            }
+        }
+        return result
     }
 
     override func layout() {
