@@ -106,7 +106,8 @@ struct UnreadCountTests {
         let tokens = MemoryTokenStore()
         try tokens.setRefreshToken(server.issueRefreshToken(for: email), for: "personal")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
-        let services = MailServices(cache: cache, transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        let services = MailServices(cache: cache, transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         var config = AppConfig()
         config.accounts = [
             AppConfig.Account(id: "personal", name: "Personal", gmail: email),

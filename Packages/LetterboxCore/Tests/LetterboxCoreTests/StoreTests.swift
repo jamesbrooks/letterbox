@@ -25,7 +25,8 @@ struct StoreTests {
     let services: MailServices
 
     init() throws {
-        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         server.addAccount("me@example.com")
         server.seed([
             FakeGmailServer.Message(id: "m1", labelIDs: ["INBOX", "UNREAD"], subject: "Hello", text: "Body one"),
@@ -39,13 +40,6 @@ struct StoreTests {
         return config
     }
 
-    func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0 ..< 200 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
 
     @Test func signInStoresTheTokenAndSyncsTheAccount() async throws {
         let store = MailStore(services: services)

@@ -105,7 +105,7 @@ struct SMTPClientTests {
         let port = try await smtp.start()
         defer { smtp.stop() }
         let started = Date()
-        let error = await refusal { try await TestTLS.transport(timeout: 1).send(envelope(), server: config(port), password: "secret") }
+        let error = await refusal { try await TestTLS.transport(timeout: 0.1).send(envelope(), server: config(port), password: "secret") }
         #expect(error == .temporary("the mail server stopped answering"))
         #expect(Date().timeIntervalSince(started) < 5)
     }
@@ -125,7 +125,7 @@ struct SMTPClientTests {
         let port = try await smtp.start()
         defer { smtp.stop() }
         let started = Date()
-        try await TestTLS.transport(timeout: 30, quitTimeout: 0.5).send(envelope(), server: config(port), password: "secret")
+        try await TestTLS.transport(timeout: 30, quitTimeout: 0.05).send(envelope(), server: config(port), password: "secret")
         #expect(Date().timeIntervalSince(started) < 5)
         #expect(smtp.transactions.count == 1)
     }

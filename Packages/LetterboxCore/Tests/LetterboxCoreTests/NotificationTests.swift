@@ -58,7 +58,8 @@ final class NotificationStoreTests {
     init() throws {
         pubsub = FakePubSubServer(fallback: server, pullWait: 3)
         server.setPublisher { [pubsub] topic, data in pubsub.publish(topic: topic, data: data) }
-        services = MailServices(cache: try MailCache.inMemory(), transport: pubsub, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        services = MailServices(cache: try MailCache.inMemory(), transport: pubsub, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         for email in ["me@example.com", "work@example.com"] {
             server.addAccount(email)
             try tokens.setRefreshToken(server.issueRefreshToken(for: email), for: email == "me@example.com" ? "personal" : "work")
@@ -88,13 +89,6 @@ final class NotificationStoreTests {
         return store
     }
 
-    func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0 ..< 400 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
 
     @Test func firstFillNeverNotifiesButNewMailDoes() async throws {
         let store = await makeStore(config())
@@ -110,8 +104,7 @@ final class NotificationStoreTests {
         #expect(Set(posted.map(\.subtitle)) == ["Coffee?", "Work news"])
         #expect(posted.first { $0.subtitle == "Coffee?" }?.body == "Free at 10?")
 
-        store.syncAll()
-        try await Task.sleep(for: .milliseconds(200))
+        await store.syncAllAndWait()
         #expect(posted.count == 2)
     }
 
@@ -119,9 +112,7 @@ final class NotificationStoreTests {
         let store = await makeStore(config(workNotifications: false))
         server.add(FakeGmailServer.Message(id: "wNew", labelIDs: ["INBOX", "UNREAD"]), to: "work@example.com")
         server.add(FakeGmailServer.Message(id: "pNew", labelIDs: ["INBOX", "UNREAD"]), to: "me@example.com")
-        store.syncAll()
-        #expect(await waitUntil { posted.count == 1 })
-        try await Task.sleep(for: .milliseconds(200))
+        await store.syncAllAndWait()
         #expect(posted.map(\.accountID) == ["personal"])
     }
 
@@ -131,8 +122,7 @@ final class NotificationStoreTests {
         #expect(server.watchedTopic(for: "work@example.com") == "projects/letterbox-personal/topics/letterbox-gmail")
         server.add(FakeGmailServer.Message(id: "pushed", labelIDs: ["INBOX", "UNREAD"], subject: "Pushed"), to: "work@example.com")
         #expect(await waitUntil { posted.map(\.subtitle) == ["Pushed"] })
-        #expect(store.inboxUnreadTotal == 3)
-        #expect(store.dockBadgeLabel == "3")
+        #expect(await waitUntil { store.inboxUnreadTotal == 3 && store.dockBadgeLabel == "3" })
     }
 
     @Test func pushIsOffWhenDisabledOrUnconfigured() async throws {
@@ -173,8 +163,7 @@ final class NotificationStoreTests {
         #expect(await waitUntil { agree(1) })
         await store.perform(.markUnread, on: ["personal/old2"])
         #expect(await waitUntil { agree(2) })
-        store.syncAll()
-        try await Task.sleep(for: .milliseconds(300))
+        await store.syncAllAndWait()
         #expect(agree(2))
         await store.perform(.markRead, on: ["personal/old1", "personal/old2"])
         #expect(await waitUntil { agree(0) })

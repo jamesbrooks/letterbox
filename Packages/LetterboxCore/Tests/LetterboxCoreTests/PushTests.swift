@@ -278,8 +278,8 @@ struct PushCoordinatorTests {
     }
 
     @Test func runLoopStopsOnSleepAndRestartsWithBackoffCleared() async throws {
-        pubsub.pullWait = 0.2
-        let push = coordinator(sleep: { try await Task.sleep(for: .seconds(min($0, 0.05))) })
+        pubsub.pullWait = 0.02
+        let push = coordinator(sleep: { try await Task.sleep(for: .seconds(min($0, 0.005))) })
         await push.setAccounts([account("personal", "me@example.com")])
         pubsub.isOffline = true
         await push.start()
@@ -298,9 +298,9 @@ struct PushCoordinatorTests {
     }
 
     func waitFor(_ condition: () async -> Bool) async throws {
-        for _ in 0 ..< 300 {
+        for _ in 0 ..< 3000 {
             if await condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
+            try await Task.sleep(for: .milliseconds(1))
         }
         Issue.record("Timed out")
     }

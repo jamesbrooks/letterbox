@@ -109,7 +109,8 @@ struct SelectionFlowTests {
     let services: MailServices
 
     init() throws {
-        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         server.addAccount("me@example.com")
         let now = Date.now
         var messages: [FakeGmailServer.Message] = []
@@ -132,13 +133,6 @@ struct SelectionFlowTests {
         return store
     }
 
-    func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0 ..< 300 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
 
     @Test func shiftDownThenArchiveMovesToTheNextMessageAcrossDayGroups() async throws {
         let store = await store()

@@ -11,7 +11,8 @@ struct ConversationViewTests {
     let start = Date.at("2026-12-13T08:00:00Z")
 
     init() throws {
-        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         server.addAccount(email)
         var sent = FakeGmailServer.Message(id: "c2", threadID: "ct", labelIDs: ["SENT"], from: "Me <me@example.com>", to: "Ana <ana@example.com>", subject: "Re: Plans", date: start.addingTimeInterval(120), text: "Two")
         sent.bcc = "Boss <boss@example.com>"
@@ -32,13 +33,6 @@ struct ConversationViewTests {
         try #require(Conversation.build(from: try services.cache.messages(), labelID: "INBOX").first { $0.threadID == "ct" })
     }
 
-    func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0 ..< 300 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
 
     func message(_ id: String, minutes: Double, labels: [String] = ["INBOX"]) -> CachedMessage {
         var message = CachedMessage(accountID: "personal", message: GmailMessage(id: id, threadId: "t", labelIds: labels))

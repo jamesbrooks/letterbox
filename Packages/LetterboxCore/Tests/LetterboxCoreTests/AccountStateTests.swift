@@ -32,7 +32,8 @@ struct AccountStateTests {
         let cache = try MailCache.inMemory()
         try cache.replaceLabels(FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_1", name: "Receipts")], for: "personal")
         server.isOffline = true
-        let store = MailStore(services: MailServices(cache: cache, transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!))
+        let pacing = VirtualClock()
+        let store = MailStore(services: MailServices(cache: cache, transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep))
         store.apply(config)
         var labels: [GmailLabel] = []
         for _ in 0 ..< 200 {
@@ -45,7 +46,8 @@ struct AccountStateTests {
 
     @Test func spinnerShowsOnlyForAnActiveSyncNotTheFirstFill() async throws {
         let cache = try MailCache.inMemory()
-        let services = MailServices(cache: cache, transport: SlowTransport(base: server), tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        let services = MailServices(cache: cache, transport: SlowTransport(base: server), tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         let store = MailStore(services: services)
         store.apply(config)
         var seen: [AccountStatus] = []

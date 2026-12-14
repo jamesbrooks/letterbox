@@ -27,12 +27,27 @@ struct MutableClock: Sendable {
     func advance(_ seconds: TimeInterval) { box.date += seconds }
 }
 
-func fakeAccount(_ server: FakeGmailServer, email: String = "me@example.com") -> GmailClient {
+func fakeAccount(_ server: FakeGmailServer, email: String = "me@example.com", clock: VirtualClock = VirtualClock()) -> GmailClient {
     server.addAccount(email)
     server.issueRefreshToken(for: email)
-    return GmailClient(transport: server, tokens: StaticToken(token: "access-\(email)"), retry: RetryPolicy(sleep: { _ in }))
+    return virtualClient(server, email: email, clock: clock)
+}
+
+/// A client whose retries and pacing run on `clock`, so waits cost no real time.
+func virtualClient(_ transport: any HTTPTransport, email: String, clock: VirtualClock, pacing: RequestPacer.Settings = RequestPacer.Settings(), maxRetries: Int = 5) -> GmailClient {
+    GmailClient(transport: transport, tokens: StaticToken(token: "access-\(email)"), retry: RetryPolicy(maxRetries: maxRetries, sleep: clock.sleep), pacer: RequestPacer(settings: pacing, now: clock.now, sleep: clock.sleep))
 }
 
 extension Date {
     static func at(_ text: String) -> Date { try! Date(text, strategy: .iso8601) }
+}
+
+/// Polls every millisecond for up to five seconds.
+func waitUntil(isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(1))
+    }
+    return condition()
 }

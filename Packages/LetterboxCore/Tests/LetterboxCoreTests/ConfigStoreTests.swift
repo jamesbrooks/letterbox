@@ -3,7 +3,6 @@ import Testing
 @testable import LetterboxCore
 
 @MainActor
-@Suite(.serialized)
 final class ConfigStoreTests {
     let root: URL
     let folder: ConfigFolder
@@ -21,13 +20,6 @@ final class ConfigStoreTests {
         try text.write(to: url, atomically: true, encoding: .utf8)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0..<100 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        return condition()
-    }
 
     @Test func firstRunCreatesFolderStarterConfigAndThemes() throws {
         let created = try folder.createMissingFiles()
@@ -114,10 +106,10 @@ final class ConfigStoreTests {
     }
 
     @Test func liveReloadPicksUpConfigAndThemeEdits() async throws {
-        let store = ConfigStore(folder: folder, platform: .macos)
+        let store = ConfigStore(folder: folder, platform: .macos, watchLatency: 0.01)
         store.start()
         #expect(store.theme.name == "baseline")
-        try await Task.sleep(for: .milliseconds(300))
+        try await Task.sleep(for: .milliseconds(50))
 
         try write("theme = \"midnight\"\n", to: folder.configFile)
         #expect(await waitUntil { store.theme.name == "midnight" })

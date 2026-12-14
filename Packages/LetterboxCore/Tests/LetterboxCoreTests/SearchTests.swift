@@ -246,7 +246,8 @@ struct SearchStoreTests {
     let base = Date.now
 
     init() throws {
-        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!)
+        let pacing = VirtualClock()
+        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
         server.addAccount("me@example.com")
         server.seed([
             FakeGmailServer.Message(id: "recent", labelIDs: ["INBOX"], subject: "Kitchen tiles", date: base.addingTimeInterval(-3600), text: "The grey ones"),
@@ -271,13 +272,6 @@ struct SearchStoreTests {
         return store
     }
 
-    func waitUntil(_ condition: () -> Bool) async -> Bool {
-        for _ in 0 ..< 300 {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
-    }
 
     var searchQueries: [String] {
         server.requests.filter { $0.url!.path.hasSuffix("/threads") }.compactMap { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value }
@@ -331,9 +325,9 @@ struct SearchStoreTests {
 
     @Test func changingTheQueryCancelsTheGmailSearch() async throws {
         let store = await ready()
-        store.gmailSearchDelay = .milliseconds(150)
+        store.gmailSearchDelay = .milliseconds(50)
         store.searchText = "kitchen"
-        try await Task.sleep(for: .milliseconds(40))
+        await Task.yield()
         store.searchText = "lunch"
         #expect(await waitUntil { store.gmailSearch == .done(more: false) })
         #expect(searchQueries == ["lunch"])
@@ -377,7 +371,7 @@ struct SearchStoreTests {
         #expect(await waitUntil { store.conversation(id: "personal/other") != nil })
         store.listSelection.select("personal/other")
         #expect(await waitUntil { server.message("other", in: "me@example.com")?.labelIDs.contains("UNREAD") == false })
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(30))
         #expect(store.conversation(id: "personal/other")?.isUnread == false)
         #expect(store.listSelection.focus == "personal/other")
 

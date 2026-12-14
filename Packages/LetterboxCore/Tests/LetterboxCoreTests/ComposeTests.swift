@@ -25,7 +25,8 @@ struct ComposeTests {
             alias,
             FakeGmailServer.Message(id: "m2", threadID: "t2", labelIDs: ["INBOX"], from: "Priya <priya@example.com>", to: "me@home.example, ana@example.com", subject: "Files", html: "<p>See <b>attached</b></p>", attachments: [FakeGmailServer.Attachment(filename: "plan.pdf", mimeType: "application/pdf", data: Data("%PDF".utf8))]),
         ], to: testPersonal.gmail)
-        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, smtp: smtp, passwords: passwords, isDemo: true)
+        let pacing = VirtualClock()
+        services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, smtp: smtp, passwords: passwords, isDemo: true, now: pacing.now, sleep: pacing.sleep)
         config.accounts = [testPersonal, testWork]
         config.smtp["purelymail"] = AppConfig.SMTPServer(host: "smtp.example", username: "login@mailhost.example")
         config.compose.undoSendSeconds = 0
@@ -115,7 +116,7 @@ struct ComposeTests {
         await store.saveDraft()
         #expect(server.drafts(in: workGmail).isEmpty)
         store.edited()
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(await waitUntil { store.draft.gmailDraftID != nil })
         #expect(server.drafts(in: workGmail).count == 1)
         let first = store.draft.gmailDraftID
         store.draft.subject = "Plans for Friday"
