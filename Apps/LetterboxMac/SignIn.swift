@@ -6,10 +6,11 @@ import SwiftUI
 @MainActor
 final class WebAuthSession: NSObject, WebAuthenticator, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
+    nonisolated(unsafe) private var anchor: ASPresentationAnchor?
 
     func authenticate(url: URL, callbackScheme: String) async throws -> URL {
         try await withCheckedThrowingContinuation { continuation in
-            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme)) { callback, error in
+            let session = ASWebAuthenticationSession(url: url, callback: .customScheme(callbackScheme)) { @Sendable callback, error in
                 if let callback {
                     continuation.resume(returning: callback)
                 } else if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
@@ -18,6 +19,7 @@ final class WebAuthSession: NSObject, WebAuthenticator, ASWebAuthenticationPrese
                     continuation.resume(throwing: error ?? AuthError.cancelled)
                 }
             }
+            anchor = NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor()
             session.presentationContextProvider = self
             self.session = session
             if !session.start() {
@@ -27,7 +29,7 @@ final class WebAuthSession: NSObject, WebAuthenticator, ASWebAuthenticationPrese
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor() }
+        anchor!
     }
 }
 

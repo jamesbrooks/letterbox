@@ -84,7 +84,7 @@ final class AppModel {
         observers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.mail.dayChanged() }
         })
-        pathMonitor.pathUpdateHandler = { [weak self] path in
+        pathMonitor.pathUpdateHandler = { @Sendable [weak self] path in
             let available = path.status == .satisfied
             Task { @MainActor in self?.mail.setNetworkAvailable(available) }
         }
