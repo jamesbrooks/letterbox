@@ -1,3 +1,5 @@
+import Foundation
+
 public enum ConfigParser {
     public static func parse(_ text: String, platform: Platform, file: String = "config.toml") throws(ConfigError) -> AppConfig {
         var document = try TOMLDocument(text: text, file: file)
@@ -33,6 +35,12 @@ public enum ConfigParser {
         if let push = try root.table("push") {
             config.push.enabled = try push.bool("enabled") ?? config.push.enabled
             config.push.gcpProject = try push.string("gcp_project")
+            if let relay = try push.string("relay_url") {
+                guard let url = URL(string: relay), url.scheme == "https", url.host() != nil else {
+                    throw push.error("relay_url", "push.relay_url must be an https URL, such as \"https://letterbox-relay.example.workers.dev\"")
+                }
+                config.push.relayURL = url
+            }
         }
         if let contacts = try root.table("contacts") {
             config.contacts.appleContacts = try contacts.bool("apple_contacts") ?? config.contacts.appleContacts

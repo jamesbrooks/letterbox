@@ -14,9 +14,11 @@ public struct KeychainError: Error, Equatable {
 public struct KeychainTokenStore: TokenStore {
     public static let defaultService = "net.jamesbrooks.letterbox.google"
     private let service: String
+    private let label: String
 
-    public init(service: String = defaultService) {
+    public init(service: String = defaultService, label: String = "Letterbox Google sign-in") {
         self.service = service
+        self.label = label
     }
 
     private func query(_ accountID: String) -> [String: Any] {
@@ -40,7 +42,7 @@ public struct KeychainTokenStore: TokenStore {
         if status == errSecItemNotFound {
             var item = query(accountID)
             item[kSecValueData as String] = data
-            item[kSecAttrLabel as String] = "Letterbox Google sign-in (\(accountID))"
+            item[kSecAttrLabel as String] = "\(label) (\(accountID))"
             let added = SecItemAdd(item as CFDictionary, nil)
             guard added == errSecSuccess else { throw KeychainError(status: added) }
         } else if status != errSecSuccess {

@@ -1,12 +1,15 @@
 import LetterboxCore
 import SwiftUI
 
-/// Only what config.toml can't hold: sign-in and the config folder.
+/// Only what config.toml can't hold: sign-in, the push relay secret and the config folder.
 struct SettingsView: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
     let app: AppState
     let model: AppModel
+    @State private var relaySecret = ""
+    @State private var relaySecretSaved = false
+    @State private var relayError: String?
 
     var body: some View {
         NavigationStack {
@@ -26,6 +29,25 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+                .listRowBackground(theme.color(.list))
+                Section {
+                    SecureField(relaySecretSaved ? "Saved in the Keychain" : "Push relay secret", text: $relaySecret)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("relaySecret")
+                    HStack {
+                        Button("Save", action: saveRelaySecret)
+                            .disabled(relaySecret.isEmpty)
+                        Spacer()
+                        Button("Remove", role: .destructive, action: removeRelaySecret)
+                            .disabled(!relaySecretSaved)
+                    }
+                    .buttonStyle(.borderless)
+                } header: {
+                    Text("Push relay")
+                } footer: {
+                    Text(relayError ?? model.relayURL.map { "Badge pushes come from \($0.host() ?? $0.absoluteString)." } ?? "Set [push] relay_url in config.toml to get badge pushes.")
                 }
                 .listRowBackground(theme.color(.list))
                 Section {
@@ -49,9 +71,31 @@ struct SettingsView: View {
                 }
             }
         }
+        .onAppear { relaySecretSaved = ((try? model.relaySecrets.secret()) ?? nil)?.isEmpty == false }
         .environment(\.theme, app.theme)
         .preferredColorScheme(app.theme.colorScheme)
         .tint(app.theme.color(.accent))
+    }
+
+    private func saveRelaySecret() {
+        let secret = relaySecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !secret.isEmpty else { return }
+        do {
+            try model.relaySecrets.setSecret(secret)
+            relaySecret = ""
+            relaySecretSaved = true
+            relayError = nil
+            model.relaySecretChanged()
+        } catch {
+            relayError = "Couldn't save it in the Keychain: \(error.localizedDescription)"
+            Log.push.error("Couldn't save the relay secret: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    private func removeRelaySecret() {
+        try? model.relaySecrets.removeSecret()
+        relaySecretSaved = false
+        model.relaySecretChanged()
     }
 
     private func status(_ account: AccountState) -> String {

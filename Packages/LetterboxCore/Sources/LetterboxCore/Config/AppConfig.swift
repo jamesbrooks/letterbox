@@ -1,3 +1,5 @@
+import Foundation
+
 public enum Platform: String, Sendable {
     case macos, ios
 
@@ -32,6 +34,8 @@ public struct AppConfig: Equatable, Sendable {
     public struct Push: Equatable, Sendable {
         public var enabled = true
         public var gcpProject: String?
+        /// The push relay the iPhone registers with; the Mac ignores it.
+        public var relayURL: URL?
     }
 
     public struct Contacts: Equatable, Sendable {

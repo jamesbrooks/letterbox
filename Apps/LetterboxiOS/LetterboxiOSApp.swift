@@ -6,6 +6,7 @@ import UserNotifications
 
 @main
 struct LetterboxiOSApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: AppDelegate
     @State private var app = AppState.make()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -31,6 +32,18 @@ struct LetterboxiOSApp: App {
     }
 }
 
+/// Hands APNs device tokens to the app state, which may still be waiting for its config.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        AppState.shared?.received(deviceToken: deviceToken.hexString)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: any Error) {
+        Log.push.error("APNs registration failed: \(error.localizedDescription, privacy: .public)")
+        AppState.shared?.model?.apnsFailed(error.localizedDescription)
+    }
+}
+
 /// The config folder, its store and the mail model, which waits for the first config.
 @MainActor
 @Observable
@@ -43,6 +56,8 @@ final class AppState {
     /// The folder picked in Files, if its bookmark still resolves.
     private(set) var folderURL: URL?
     var folderError: String?
+    /// This launch's APNs device token, kept for a model made after it arrived.
+    @ObservationIgnored private var deviceToken: String?
     @ObservationIgnored private let bookmark = FolderBookmark()
     @ObservationIgnored private var started = false
 
@@ -87,6 +102,11 @@ final class AppState {
         if let folderURL, folderURL != url { folderURL.stopAccessingSecurityScopedResource() }
         folderError = nil
         open(url, access: .coordinated)
+    }
+
+    func received(deviceToken: String) {
+        self.deviceToken = deviceToken
+        model?.received(deviceToken: deviceToken)
     }
 
     func becameActive() {
@@ -157,6 +177,7 @@ final class AppState {
             model.apply(store.config, theme: store.theme)
         } else if store.hasLoaded {
             model = AppModel.make(config: store.config, theme: store.theme, demo: isDemo)
+            if let deviceToken { model?.received(deviceToken: deviceToken) }
         }
     }
 
@@ -182,9 +203,18 @@ final class AppModel {
     @ObservationIgnored private var config: AppConfig?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// Why the relay can't push the badge to this phone, for the banner.
+    private(set) var pushProblem: String?
+    let relaySecrets: any RelaySecretStore
+    @ObservationIgnored private var registrar: RelayRegistrar?
+    @ObservationIgnored private var registrarURL: URL?
+    @ObservationIgnored private var registration: Task<Void, Never>?
+    @ObservationIgnored private var deviceToken: String?
+    @ObservationIgnored private var askedForToken = false
 
     private init(services: MailServices?, demo: Bool) {
         isDemo = demo
+        relaySecrets = demo ? MemoryRelaySecretStore() : KeychainRelaySecretStore()
         mail = MailStore(services: services, pullsPubSub: false)
         reader = ReaderStore(loader: services?.bodyLoader)
     }
@@ -233,7 +263,10 @@ final class AppModel {
     }
 
     func updateBadge() async {
-        let count = mail.inboxUnreadTotal
+        await setBadge(mail.inboxUnreadTotal)
+    }
+
+    private func setBadge(_ count: Int) async {
         guard count != badgeCount else { return }
         badgeCount = count
         do {
@@ -247,9 +280,80 @@ final class AppModel {
         if config != self.config {
             self.config = config
             mail.apply(config)
+            configureRelay()
         }
         reader.newestFirst = config.reader.newestFirst
         reader.palette = theme.readerPalette
         if self.theme != theme { self.theme = theme }
     }
 }
+
+// MARK: - Push relay
+
+extension AppModel {
+    var relayURL: URL? { config?.push.relayURL }
+
+    private var environment: APNsEnvironment {
+        #if DEBUG
+        .sandbox
+        #else
+        .production
+        #endif
+    }
+
+    /// Sets up registration when the config names a relay and the Keychain has its secret; asks iOS for the device token.
+    func configureRelay() {
+        guard !isDemo, let services = mail.services, let url = relayURL, (try? relaySecrets.secret()) != nil else {
+            registration?.cancel()
+            registrar = nil
+            registrarURL = nil
+            pushProblem = nil
+            return
+        }
+        if registrar == nil || registrarURL != url {
+            registration?.cancel()
+            let secrets = relaySecrets
+            registrarURL = url
+            registrar = RelayRegistrar(
+                client: RelayClient(baseURL: url, transport: services.transport),
+                environment: environment,
+                secret: { (try? secrets.secret()) ?? nil },
+                report: { [weak self] state in Task { @MainActor in self?.relayStateChanged(state) } }
+            )
+            if deviceToken != nil { register() }
+        }
+        if !askedForToken {
+            askedForToken = true
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func received(deviceToken: String) {
+        self.deviceToken = deviceToken
+        register()
+    }
+
+    /// A new secret was saved in Settings: register again with it.
+    func relaySecretChanged() {
+        registrar = nil
+        configureRelay()
+    }
+
+    func apnsFailed(_ message: String) {
+        pushProblem = "This iPhone couldn't register for push: \(message)"
+    }
+
+    private func register() {
+        guard let registrar, let deviceToken else { return }
+        registration?.cancel()
+        registration = Task { await registrar.register(token: deviceToken) }
+    }
+
+    private func relayStateChanged(_ state: RelayRegistrar.State) {
+        pushProblem = state.problem
+        if case .registered(let badge) = state {
+            Task { await setBadge(badge) }
+        }
+    }
+}
+

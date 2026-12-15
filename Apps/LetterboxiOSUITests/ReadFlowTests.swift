@@ -39,6 +39,22 @@ final class ReadFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Personal"].exists, "no Personal section")
     }
 
+    func testSettingsSavesThePushRelaySecret() {
+        XCTAssertTrue(app.collectionViews["messageList"].waitForExistence(timeout: 10), "the Inbox didn't open")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["Settings"].tap()
+        let field = app.secureTextFields["relaySecret"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "no push relay secret field")
+        XCTAssertTrue(app.staticTexts["Set [push] relay_url in config.toml to get badge pushes."].exists)
+        field.tap()
+        field.typeText("demo-secret")
+        app.buttons["Save"].tap()
+        XCTAssertEqual(field.placeholderValue, "Saved in the Keychain")
+        XCTAssertFalse(app.otherElements["pushProblem"].exists)
+        app.buttons["Remove"].tap()
+        XCTAssertEqual(field.placeholderValue, "Push relay secret")
+    }
+
     func testHTMLBodyRendersAgainWhenReopened() {
         let list = app.collectionViews["messageList"]
         XCTAssertTrue(list.waitForExistence(timeout: 10), "the Inbox didn't open")

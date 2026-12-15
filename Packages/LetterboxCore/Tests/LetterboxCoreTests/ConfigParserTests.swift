@@ -40,6 +40,25 @@ struct ConfigParserTests {
         #expect(config.shortcuts.problems.isEmpty)
     }
 
+    @Test func relayURLIsAnHTTPSURLThePhoneCanOverride() throws {
+        let text = """
+        [push]
+        relay_url = "https://relay.example.com"
+
+        [ios.push]
+        relay_url = "https://phone-relay.example.com"
+        """
+        #expect(try ConfigParser.parse(text, platform: .macos).push.relayURL == URL(string: "https://relay.example.com"))
+        #expect(try ConfigParser.parse(text, platform: .ios).push.relayURL == URL(string: "https://phone-relay.example.com"))
+        #expect(try ConfigParser.parse("", platform: .ios).push.relayURL == nil)
+        #expect {
+            try ConfigParser.parse("[push]\nenabled = true\nrelay_url = \"http://relay.example.com\"", platform: .ios)
+        } throws: { error in
+            let error = error as? ConfigError
+            return error?.line == 3 && error?.problem.contains("https") == true
+        }
+    }
+
     @Test func emptyFileGivesDefaults() throws {
         #expect(try ConfigParser.parse("", platform: .macos) == AppConfig())
     }

@@ -56,8 +56,9 @@ public actor PushCoordinator {
     private var isSetUp = false
     private var nextSetupAttempt = Date.distantPast
     private var setupProblem: String?
-    private var watchProblems: [String: String] = [:]
-    private var watchRetryAt: [String: Date] = [:]
+    private let watches: WatchKeeper
+    private var watchProblem: String?
+    private var retryWatchesNow = false
     private var pullProblem: String?
     private var hasPulled = false
     public private(set) var failures = 0
@@ -71,13 +72,13 @@ public actor PushCoordinator {
         self.sleep = sleep
         self.trigger = trigger
         self.report = report
+        watches = WatchKeeper(cache: cache, retryAfter: timing.retryFailedSetup, now: now)
     }
 
     public var isRunning: Bool { loop != nil }
 
     public func setAccounts(_ accounts: [PushAccount]) {
         self.accounts = accounts
-        watchProblems = watchProblems.filter { id, _ in accounts.contains { $0.id == id } }
     }
 
     public func start() {
@@ -95,8 +96,8 @@ public actor PushCoordinator {
     public func restart() {
         stop()
         failures = 0
-        watchRetryAt = [:]
         nextSetupAttempt = .distantPast
+        retryWatchesNow = true
         start()
     }
 
@@ -188,34 +189,19 @@ public actor PushCoordinator {
     }
 
     public func renewWatches() async {
-        let topic = setup.resources.topic
-        for account in accounts {
-            let current = now()
-            if let retry = watchRetryAt[account.id], retry > current { continue }
-            let state = try? cache.watchState(for: account.id)
-            guard WatchSchedule.needsRenewal(state, topic: topic, now: current) else { continue }
-            do {
-                let response = try await account.client.watch(topic: topic)
-                let expiration = response.expirationDate ?? current.addingTimeInterval(7 * 24 * 3600)
-                try cache.setWatchState(WatchState(topic: topic, renewedAt: current, expiration: expiration), for: account.id)
-                watchProblems[account.id] = nil
-                watchRetryAt[account.id] = nil
-                Log.push.info("Renewed the Gmail watch for \(account.id, privacy: .public)")
-            } catch is CancellationError {
-                return
-            } catch {
-                watchProblems[account.id] = "Couldn't watch \(account.name): \(error.localizedDescription)"
-                watchRetryAt[account.id] = current.addingTimeInterval(timing.retryFailedSetup)
-                Log.push.error("Watch failed for \(account.id, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            }
+        if retryWatchesNow {
+            retryWatchesNow = false
+            await watches.clearRetries()
         }
+        await watches.renew(accounts, topic: setup.resources.topic)
+        watchProblem = await watches.problem(for: accounts)
         publish()
     }
 
     public var status: PushStatus {
         if let pullProblem { return PushStatus(.degraded, "\(pullProblem) Checking every few minutes instead.") }
         if let setupProblem { return PushStatus(.degraded, setupProblem) }
-        if let problem = accounts.compactMap({ watchProblems[$0.id] }).first { return PushStatus(.degraded, problem) }
+        if let watchProblem { return PushStatus(.degraded, watchProblem) }
         if !hasPulled { return PushStatus(.connecting, "Connecting to Google Pub/Sub…") }
         return PushStatus(.healthy, "Push is on: new mail arrives as it lands.")
     }

@@ -8,6 +8,7 @@ body_cache_mb = 200
 [push]
 enabled = true
 gcp_project = "letterbox-personal"
+# relay_url = "https://letterbox-relay.example.workers.dev"   # iPhone badge pushes
 
 [contacts]
 apple_contacts = false

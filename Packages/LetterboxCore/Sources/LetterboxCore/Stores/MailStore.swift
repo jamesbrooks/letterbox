@@ -135,6 +135,7 @@ public final class MailStore {
     @ObservationIgnored private var unreadObservation: Task<Void, Never>?
     @ObservationIgnored private var push: PushCoordinator?
     @ObservationIgnored private var pushKey: String?
+    @ObservationIgnored private var watchKeeper: WatchKeeper?
     @ObservationIgnored private var notifiedIDs: Set<String> = []
     @ObservationIgnored private var pendingOpen: String?
     @ObservationIgnored private var networkAvailable: Bool?
@@ -270,6 +271,7 @@ public final class MailStore {
 
     public func syncAll() {
         for id in syncableAccountIDs { requestSync(id) }
+        if !pullsPubSub { Task { await keepWatches() } }
     }
 
     /// Syncs every account and returns once all of them, and any follow-up runs, have finished.
@@ -277,6 +279,7 @@ public final class MailStore {
         let schedulers = syncableAccountIDs.compactMap { scheduler(for: $0) }
         for scheduler in schedulers { await scheduler.request() }
         for scheduler in schedulers { await scheduler.waitUntilIdle() }
+        await keepWatches()
     }
 
     private var syncableAccountIDs: [String] {
@@ -842,9 +845,14 @@ extension MailStore {
     func configurePush() {
         guard let services else { return }
         let personal = config.accounts.first
-        guard config.push.enabled, pullsPubSub else { return stopPush(.disabled) }
+        guard config.push.enabled else { return stopPush(.disabled) }
         guard let project = config.push.gcpProject, !project.isEmpty else {
             return stopPush(PushStatus(.off, "Set [push] gcp_project in config.toml to turn on push; checking every few minutes."))
+        }
+        guard pullsPubSub else {
+            stopPush(.disabled)
+            Task { await keepWatches() }
+            return
         }
         guard let personal, services.hasRefreshToken(personal.id), accounts.first?.status != .needsSignIn else {
             return stopPush(PushStatus(.off, "Sign in to \(personal?.name ?? "the first account") to turn on push; checking every few minutes."))
@@ -870,6 +878,21 @@ extension MailStore {
             await push.setAccounts(watched)
             await push.start()
         }
+    }
+
+    /// Without the pull loop (the phone), renews due Gmail watches itself so the relay keeps hearing about changes.
+    func keepWatches() async {
+        guard !pullsPubSub, let services, !services.isDemo, config.push.enabled, let project = config.push.gcpProject, !project.isEmpty else { return }
+        let keeper = watchKeeper ?? WatchKeeper(cache: services.cache)
+        watchKeeper = keeper
+        let watched = config.accounts.filter { services.hasRefreshToken($0.id) && accountStatus($0.id) != .needsSignIn }.map { account in
+            PushAccount(id: account.id, name: account.name, gmail: account.gmail, client: services.service(for: account.id, limit: config.sync.recentMessages).client)
+        }
+        await keeper.renew(watched, topic: PushResources(project: project).topic)
+    }
+
+    private func accountStatus(_ id: String) -> AccountStatus? {
+        accounts.first { $0.id == id }?.status
     }
 
     private func stopPush(_ status: PushStatus?) {

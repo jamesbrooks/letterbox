@@ -19,6 +19,10 @@ struct Banners: View {
                         .labelStyle(.iconOnly)
                 }
             }
+            if let problem = app.model?.pushProblem {
+                Banner(systemImage: "bell.slash.fill", title: "The badge only updates while Letterbox is open", detail: problem)
+                    .accessibilityIdentifier("pushProblem")
+            }
             ForEach(mail.accounts.filter { $0.status == .needsSignIn }) { account in
                 Banner(systemImage: "person.crop.circle.badge.exclamationmark", title: "\(account.name) needs you to sign in again", detail: "Google ended the sign-in for \(account.gmail).") {
                     SignInButton(mail: mail, accountID: account.id, title: "Sign In Again")
