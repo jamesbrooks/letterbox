@@ -1,0 +1,503 @@
+import LetterboxCore
+import QuickLook
+import SwiftUI
+import WebKit
+
+/// Mail's conversation stack: every message as a card, bodies and web views only near the visible area.
+struct ConversationScreen: View {
+    @Environment(\.theme) private var theme
+    let model: AppModel
+    let conversation: Conversation
+    @State private var visible: Set<String> = []
+    @State private var position = ScrollPosition(idType: String.self)
+    @State private var offset: CGFloat = 0
+    /// The card a thread opened at, held in place while heights settle until the reader scrolls.
+    @State private var pinned: String?
+    @State private var preview: URL?
+
+    private var reader: ReaderStore { model.reader }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: isThread ? 10 : 16) {
+                Text(conversation.subject)
+                    .font(.title2.bold())
+                    .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
+                    .padding(.top, 8)
+                Text(countLabel)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
+                    .id("header")
+                ForEach(reader.messages, id: \.messageID) { message in
+                    MessageCard(message: message, reader: reader, inThread: isThread, isLive: live.contains(message.messageID), isFocused: isThread && reader.focusedID == message.messageID, preview: $preview)
+                        .id(message.messageID)
+                        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+                            if isVisible { visible.insert(message.messageID) } else { visible.remove(message.messageID) }
+                        }
+                }
+            }
+            .scrollTargetLayout()
+            .padding(EdgeInsets(top: 0, leading: MessageCard.edge, bottom: 24, trailing: MessageCard.edge))
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+        .scrollPosition($position)
+        .background(theme.color(.reader))
+        .accessibilityIdentifier("reader")
+        .accessibilityLabel(countLabel)
+        .navigationBarTitleDisplayMode(.inline)
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in offset = y }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting || phase == .decelerating { pinned = nil }
+        }
+        .task(id: reader.scrollRequest) {
+            guard let request = reader.scrollRequest else { return }
+            visible = []
+            pinned = request.messageID
+            try? await Task.sleep(for: .milliseconds(30))
+            guard !Task.isCancelled else { return }
+            scroll(to: request.messageID)
+        }
+        .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
+        .onAppear {
+            var selection = ListSelection()
+            selection.select(conversation.id)
+            model.mail.listSelection = selection
+            reader.show(conversation)
+        }
+        .quickLookPreview($preview)
+    }
+
+    private var isThread: Bool { reader.messages.count > 1 }
+
+    private var countLabel: String {
+        let count = max(reader.messages.count, 1)
+        return count == 1 ? "1 Message" : "\(count) Messages"
+    }
+
+    private func scroll(to id: String) {
+        if id == reader.messages.first?.messageID {
+            position.scrollTo(edge: .top)
+        } else {
+            position.scrollTo(id: id, anchor: .top)
+        }
+    }
+
+    /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
+    private func keepPlace(old: [String: Double], new: [String: Double]) {
+        if let pinned {
+            scroll(to: pinned)
+            return
+        }
+        let ids = reader.messages.map(\.messageID)
+        guard let firstVisible = ids.firstIndex(where: visible.contains) else { return }
+        var delta = 0.0
+        for id in ids[..<firstVisible] {
+            guard let height = new[id], height != old[id] else { continue }
+            delta += height - (old[id] ?? MessageCard.estimatedHeight)
+        }
+        if abs(delta) >= 1 { position.scrollTo(y: offset + delta) }
+    }
+
+    /// Cards that hold a web view: those on screen plus one either side.
+    private var live: Set<String> {
+        let ids = reader.messages.map(\.messageID)
+        var result = visible
+        for (index, id) in ids.enumerated() where visible.contains(id) {
+            if index > 0 { result.insert(ids[index - 1]) }
+            if index + 1 < ids.count { result.insert(ids[index + 1]) }
+        }
+        if visible.isEmpty, let target = reader.scrollRequest?.messageID ?? reader.focusedID { result.insert(target) }
+        return result
+    }
+}
+
+private struct MessageCard: View {
+    @Environment(\.theme) private var theme
+    let message: CachedMessage
+    let reader: ReaderStore
+    /// Only threads of two or more draw each message as a card; a lone message sits on the reader.
+    let inThread: Bool
+    let isLive: Bool
+    let isFocused: Bool
+    @Binding var preview: URL?
+    @State private var showsDetails = false
+    static let estimatedHeight = 120.0
+    static let edge: CGFloat = 8
+    static let singleInset: CGFloat = 16
+    static let cardInset: CGFloat = 14
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails)
+                .onChange(of: showsDetails) { _, shown in if shown { reader.loadDetails(for: message) } }
+            theme.color(.divider)
+                .frame(height: 1)
+                .padding(.top, 10)
+            let body = reader.bodies[message.messageID]
+            if body?.loaded?.rendered.blockedRemoteContent == true {
+                RemoteImagesBar(reader: reader, message: message)
+                    .padding(.top, 12)
+            }
+            content(body)
+                .padding(.top, 12)
+            if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
+                AttachmentStrip(attachments: attachments, message: message, reader: reader, preview: $preview)
+                    .padding(.top, 12)
+            }
+        }
+        .padding(.horizontal, inThread ? Self.cardInset : Self.singleInset - Self.edge)
+        .padding(.vertical, inThread ? 14 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if inThread { RoundedRectangle(cornerRadius: 12).fill(theme.color(.messageCard)) }
+        }
+        .overlay {
+            if isFocused { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.color(.accent).opacity(0.7), lineWidth: 1.5) }
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { reader.focus(message) })
+        .onAppear { reader.requestBody(message) }
+    }
+
+    @ViewBuilder private func content(_ body: CardBody?) -> some View {
+        let height = max(reader.heights[message.messageID] ?? Self.estimatedHeight, 20)
+        switch body {
+        case .loaded(let loaded) where loaded.rendered.plainText != nil:
+            PlainTextBody(lines: loaded.rendered.plainText ?? [])
+        case .loaded(let loaded):
+            let styled = loaded.rendered.isStyled
+            Group {
+                if isLive {
+                    MessageWebView(html: loaded.rendered.html, messageID: message.messageID, reader: reader)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(height: height)
+            .frame(maxWidth: .infinity)
+            .background(styled ? theme.color(.emailBackground) : .clear)
+            .clipShape(RoundedRectangle(cornerRadius: styled && inThread ? 8 : 0))
+            .padding(.horizontal, styled && !inThread ? -(Self.singleInset - Self.edge) : 0)
+        case .failed(let error):
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Couldn't load this message").fontWeight(.semibold)
+                Text(error).foregroundStyle(theme.color(.secondaryText))
+            }
+        case .loading, nil:
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+        }
+    }
+}
+
+/// Mail with no HTML part, drawn natively so it needs no web view.
+private struct PlainTextBody: View {
+    @Environment(\.theme) private var theme
+    let lines: [PlainTextLine]
+
+    var body: some View {
+        Text(attributed)
+            .font(.body)
+            .foregroundStyle(theme.color(.text))
+            .tint(theme.color(.accent))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var attributed: AttributedString {
+        var result = AttributedString()
+        for (index, line) in lines.enumerated() {
+            var text = line.text
+            if line.isQuote { text.foregroundColor = theme.color(.secondaryText) }
+            result += text
+            if index + 1 < lines.count { result += AttributedString("\n") }
+        }
+        return result
+    }
+}
+
+private struct CardHeader: View {
+    @Environment(\.theme) private var theme
+    let message: CachedMessage
+    let details: MessageDetails?
+    @Binding var showsDetails: Bool
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Avatar(name: message.from?.displayName ?? "?")
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(message.from?.displayName ?? "Unknown Sender")
+                        .font(.headline)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                        .font(.footnote)
+                        .foregroundStyle(theme.color(.secondaryText))
+                        .lineLimit(1)
+                }
+                if let details {
+                    VStack(alignment: .leading, spacing: 2) {
+                        line("From", details.from.map { [$0] } ?? [])
+                        line("To", details.to)
+                        line("Cc", details.cc)
+                        line("Bcc", details.bcc)
+                        line("Reply-To", details.replyTo)
+                        Text("Date: \(details.date.formatted(date: .complete, time: .standard))")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .textSelection(.enabled)
+                } else {
+                    Text(recipients)
+                        .font(.footnote)
+                        .foregroundStyle(theme.color(.secondaryText))
+                        .lineLimit(2)
+                }
+                Button(showsDetails ? "Hide" : "Details") { showsDetails.toggle() }
+                    .buttonStyle(.plain)
+                    .font(.footnote)
+                    .foregroundStyle(theme.color(.accent))
+            }
+        }
+    }
+
+    @ViewBuilder private func line(_ name: String, _ addresses: [EmailAddress]) -> some View {
+        if !addresses.isEmpty {
+            Text("\(name): " + addresses.map { address in address.name.map { "\($0) <\(address.address)>" } ?? address.address }.joined(separator: ", "))
+        }
+    }
+
+    private var recipients: String {
+        var line = "To: " + (message.to.isEmpty ? "undisclosed recipients" : message.to.map(\.displayName).joined(separator: ", "))
+        if !message.cc.isEmpty { line += "  Cc: " + message.cc.map(\.displayName).joined(separator: ", ") }
+        return line
+    }
+}
+
+private struct Avatar: View {
+    @Environment(\.theme) private var theme
+    let name: String
+    var size: CGFloat = 38
+
+    var body: some View {
+        Text(initials)
+            .font(.system(size: size * 0.36, weight: .semibold))
+            .frame(width: size, height: size)
+            .background(theme.color(.avatar), in: Circle())
+            .accessibilityHidden(true)
+    }
+
+    private var initials: String {
+        let words = name.filter { $0.isLetter || $0 == " " }.split(separator: " ").prefix(2)
+        return words.compactMap(\.first).map(String.init).joined().uppercased()
+    }
+}
+
+private struct RemoteImagesBar: View {
+    @Environment(\.theme) private var theme
+    let reader: ReaderStore
+    let message: CachedMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Remote images are blocked.", systemImage: "photo.badge.exclamationmark")
+                .foregroundStyle(theme.color(.secondaryText))
+            HStack(spacing: 16) {
+                Button("Load Images") { reader.allowImages(.message, for: message) }
+                if !message.fromAddress.isEmpty {
+                    Button("Always Load from Sender") { reader.allowImages(.sender, for: message) }
+                }
+            }
+        }
+        .font(.footnote)
+    }
+}
+
+private struct AttachmentStrip: View {
+    @Environment(\.theme) private var theme
+    let attachments: [AttachmentInfo]
+    let message: CachedMessage
+    let reader: ReaderStore
+    @Binding var preview: URL?
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(attachments, id: \.self) { attachment in
+                    Button {
+                        Task { preview = try? await reader.download(attachment, of: message) }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "paperclip")
+                            Text(attachment.filename).lineLimit(1)
+                            Text(ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file))
+                                .foregroundStyle(theme.color(.secondaryText))
+                        }
+                        .font(.footnote)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .scrollIndicators(.never)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A few reader web views shared by every card: a card takes one while near the screen and gives it back after.
+@MainActor
+final class ReaderWebViewPool {
+    static let shared = ReaderWebViewPool()
+    private var idle: [ReaderWebView] = []
+    private let maxIdle = 1
+
+    private lazy var configuration: WKWebViewConfiguration = {
+        let configuration = WKWebViewConfiguration()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.suppressesIncrementalRendering = true
+        configuration.dataDetectorTypes = []
+        return configuration
+    }()
+
+    func take() -> ReaderWebView {
+        if let view = idle.popLast() { return view }
+        let view = ReaderWebView(frame: .zero, configuration: configuration)
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.isScrollEnabled = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        return view
+    }
+
+    func give(_ view: ReaderWebView) {
+        view.stopLoading()
+        view.navigationDelegate = nil
+        view.onWidthChange = nil
+        view.removeFromSuperview()
+        guard idle.count < maxIdle else { return }
+        view.pageZoom = 1
+        view.loadHTMLString("", baseURL: nil)
+        idle.append(view)
+    }
+}
+
+/// One card's body: no JavaScript in pages, no persistent storage, links open outside, sized to its content.
+struct MessageWebView: UIViewRepresentable {
+    let html: String
+    let messageID: String
+    let reader: ReaderStore
+
+    func makeCoordinator() -> Coordinator { Coordinator(messageID: messageID, reader: reader) }
+
+    func makeUIView(context: Context) -> UIView {
+        let slot = UIView()
+        let webView = ReaderWebViewPool.shared.take()
+        webView.frame = slot.bounds
+        webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        webView.navigationDelegate = context.coordinator
+        webView.onWidthChange = { [weak coordinator = context.coordinator] in
+            coordinator?.widthChanged()
+        }
+        slot.addSubview(webView)
+        context.coordinator.webView = webView
+        return slot
+    }
+
+    func updateUIView(_ slot: UIView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.messageID = messageID
+        coordinator.wantedHTML = html
+        coordinator.loadIfReady()
+    }
+
+    static func dismantleUIView(_ slot: UIView, coordinator: Coordinator) {
+        guard let webView = coordinator.webView else { return }
+        coordinator.webView = nil
+        ReaderWebViewPool.shared.give(webView)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        var loadedHTML: String?
+        var wantedHTML: String?
+        var isFinished = false
+        var messageID: String
+        weak var webView: ReaderWebView?
+        let reader: ReaderStore
+
+        init(messageID: String, reader: ReaderStore) {
+            self.messageID = messageID
+            self.reader = reader
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if action.navigationType == .linkActivated, let url = action.request.url {
+                if ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") { await UIApplication.shared.open(url) }
+                return .cancel
+            }
+            return action.navigationType == .other && action.request.url?.absoluteString == "about:blank" ? .allow : .cancel
+        }
+
+        /// The page waits for a width, since `width=device-width` is read when it loads.
+        func loadIfReady() {
+            guard let webView, let wantedHTML, wantedHTML != loadedHTML, webView.bounds.width > 0 else { return }
+            loadedHTML = wantedHTML
+            isFinished = false
+            webView.pageZoom = 1
+            webView.loadHTMLString(wantedHTML, baseURL: nil)
+        }
+
+        func widthChanged() {
+            guard let webView else { return }
+            if loadedHTML != wantedHTML {
+                loadIfReady()
+            } else if isFinished {
+                measure(webView)
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            isFinished = true
+            measure(webView)
+        }
+
+        /// Mail wider than the card is zoomed out to fit, as iOS Mail fits newsletters, then the height is measured.
+        func measure(_ webView: WKWebView) {
+            let id = messageID
+            let available = webView.bounds.width
+            guard available > 0 else { return }
+            Task { @MainActor in
+                webView.pageZoom = 1
+                let width = try? await webView.callAsyncJavaScript("return document.documentElement.scrollWidth", contentWorld: .defaultClient) as? NSNumber
+                if let width, Double(truncating: width) > available + 1 {
+                    webView.pageZoom = max(available / Double(truncating: width), 0.25)
+                }
+                let value = try? await webView.callAsyncJavaScript("return document.documentElement.getBoundingClientRect().height", contentWorld: .defaultClient)
+                guard let number = value as? NSNumber, self.messageID == id else { return }
+                reader.setHeight(ceil(Double(truncating: number) * webView.pageZoom), for: id)
+            }
+        }
+    }
+}
+
+final class ReaderWebView: WKWebView {
+    var onWidthChange: (() -> Void)?
+    private var lastWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if abs(bounds.width - lastWidth) >= 1 {
+            lastWidth = bounds.width
+            onWidthChange?()
+        }
+    }
+}

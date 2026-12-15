@@ -124,18 +124,18 @@ struct SelectionFlowTests {
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
     }
 
-    func store() async -> MailStore {
+    func store() async throws -> MailStore {
         var config = AppConfig()
         config.accounts = [AppConfig.Account(id: "personal", name: "Personal", gmail: "me@example.com")]
         let store = MailStore(services: services)
         store.apply(config)
-        _ = await waitUntil { store.listCount == 7 }
+        try #require(await waitUntil { store.listCount == 7 })
         return store
     }
 
 
     @Test func shiftDownThenArchiveMovesToTheNextMessageAcrossDayGroups() async throws {
-        let store = await store()
+        let store = try await store()
         #expect(store.sections.count == 2)
         let ids = store.rowIDs
         store.listSelection.select(ids[2])
@@ -156,7 +156,7 @@ struct SelectionFlowTests {
     }
 
     @Test func unreadFilterKeepsMessagesReadInThisSession() async throws {
-        let store = await store()
+        let store = try await store()
         store.unreadOnly = true
         #expect(store.listCount == 4)
         store.listSelection.select(store.rowIDs[0])
@@ -172,7 +172,7 @@ struct SelectionFlowTests {
     }
 
     @Test func toggleFlagFlagsUnlessAllAreFlagged() async throws {
-        let store = await store()
+        let store = try await store()
         store.listSelection.select(store.rowIDs[4])
         store.listSelection.extend(by: 1, in: store.rowIDs)
         _ = await store.toggleFlag()

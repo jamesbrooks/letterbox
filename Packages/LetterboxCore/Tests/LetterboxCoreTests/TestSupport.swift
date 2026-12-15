@@ -42,9 +42,9 @@ extension Date {
     static func at(_ text: String) -> Date { try! Date(text, strategy: .iso8601) }
 }
 
-/// Polls every millisecond for up to five seconds.
+/// Polls every millisecond for up to fifteen seconds, which a loaded simulator needs; a passing check returns at once.
 func waitUntil(isolation: isolated (any Actor)? = #isolation, _ condition: () -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(5)
+    let deadline = ContinuousClock.now + .seconds(15)
     while ContinuousClock.now < deadline {
         if condition() { return true }
         try? await Task.sleep(for: .milliseconds(1))

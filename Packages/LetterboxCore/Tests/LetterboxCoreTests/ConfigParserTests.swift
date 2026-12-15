@@ -71,6 +71,14 @@ struct ConfigParserTests {
         #expect(phone.sync.pollMinutes == 5)
     }
 
+    @Test func phoneCanKeepLessMailThanTheMac() throws {
+        let text = "[sync]\nrecent_messages = 1500\nbody_cache_mb = 200\n\n[ios.sync]\nrecent_messages = 500\nbody_cache_mb = 50\n"
+        let mac = try ConfigParser.parse(text, platform: .macos)
+        let phone = try ConfigParser.parse(text, platform: .ios)
+        #expect(mac.sync.recentMessages == 1500 && mac.sync.bodyCacheMB == 200)
+        #expect(phone.sync.recentMessages == 500 && phone.sync.bodyCacheMB == 50)
+    }
+
     @Test func readerOrderCanBeOverriddenPerPlatform() throws {
         let text = """
         [reader]

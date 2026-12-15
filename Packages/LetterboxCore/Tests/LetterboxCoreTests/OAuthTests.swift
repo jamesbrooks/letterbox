@@ -115,7 +115,8 @@ struct OAuthTests {
     }
 }
 
-@Suite(.serialized)
+/// A test bundle with no host app has no keychain entitlement on the iOS simulator (-34018), so this runs on the Mac.
+@Suite(.serialized, .enabled(if: Platform.current == .macos))
 struct KeychainTests {
     let store = KeychainTokenStore(service: "net.jamesbrooks.letterbox.tests.\(UUID().uuidString)")
 

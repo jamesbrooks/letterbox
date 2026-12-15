@@ -278,6 +278,7 @@ public enum BodyRenderer {
         let scheme = styled || !palette.isDark ? "light" : "dark"
         return """
         <!doctype html><html><head><meta charset="utf-8">\
+        <meta name="viewport" content="width=device-width">\
         <meta http-equiv="Content-Security-Policy" content="\(contentSecurityPolicy(allowRemote: allowRemote))">\
         <meta name="color-scheme" content="\(scheme)">\
         <style>img{max-width:100%;height:auto}.lb-plain{white-space:pre-wrap}.lb-quote{color:#6e6e73}\

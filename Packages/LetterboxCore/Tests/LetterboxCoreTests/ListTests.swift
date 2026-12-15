@@ -212,6 +212,12 @@ struct SanitizerTests {
         #expect(BodyRenderer.render(html: nil, text: "Hi", allowRemote: false).html.contains(":root,:root>body{height:auto!important"))
     }
 
+    @Test func readerPagesLayOutAtTheDeviceWidth() {
+        let viewport = "<meta name=\"viewport\" content=\"width=device-width\">"
+        #expect(BodyRenderer.render(html: "<p>Hi</p>", text: nil, allowRemote: false).html.contains(viewport))
+        #expect(BodyRenderer.sanitize("<html><head><meta name=\"viewport\" content=\"width=1200\"></head><body>Hi</body></html>", allowRemote: false).html.components(separatedBy: "name=\"viewport\"").count == 2)
+    }
+
     @Test func appleMailReplyWithBlackSpansRendersDarkWithThemeText() {
         let html = #"<html><body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">Sounds good.<br><div><span style="color: rgb(0, 0, 0);">James</span><br><span style="caret-color: rgb(0, 0, 0); color: rgb(0, 0, 0);">Good Dog</span></div></body></html>"#
         let rendered = BodyRenderer.sanitize(html, allowRemote: false, palette: dark)

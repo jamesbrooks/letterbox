@@ -43,7 +43,7 @@ final class ConfigStoreTests {
     @Test func startLoadsConfigAndTheme() throws {
         try folder.createMissingFiles()
         try write("theme = \"slate\"\n", to: folder.configFile)
-        let store = ConfigStore(folder: folder, platform: .macos)
+        let store = ConfigStore(folder: folder, access: .direct, platform: .macos)
         store.reload()
         #expect(store.error == nil)
         #expect(store.config.theme == "slate")
@@ -54,7 +54,7 @@ final class ConfigStoreTests {
     @Test func invalidConfigKeepsLastGoodAndReportsFileAndLine() throws {
         try folder.createMissingFiles()
         try write("theme = \"ember\"\n", to: folder.configFile)
-        let store = ConfigStore(folder: folder, platform: .macos)
+        let store = ConfigStore(folder: folder, access: .direct, platform: .macos)
         store.reload()
         #expect(store.theme.name == "ember")
 
@@ -74,7 +74,7 @@ final class ConfigStoreTests {
     @Test func badShortcutShowsTheBannerButKeepsTheRestOfTheConfig() throws {
         try folder.createMissingFiles()
         try write("theme = \"moss\"\n[shortcuts]\narchive = \"hyper+a\"\nflag = \"cmd+j\"\n", to: folder.configFile)
-        let store = ConfigStore(folder: folder, platform: .macos)
+        let store = ConfigStore(folder: folder, access: .direct, platform: .macos)
         store.reload()
         #expect(store.config.theme == "moss")
         #expect(store.config.shortcuts[.flag].description == "⌘J")
@@ -86,7 +86,7 @@ final class ConfigStoreTests {
     @Test func invalidThemeKeepsLastGoodTheme() throws {
         try folder.createMissingFiles()
         try write("theme = \"plum\"\n", to: folder.configFile)
-        let store = ConfigStore(folder: folder, platform: .macos)
+        let store = ConfigStore(folder: folder, access: .direct, platform: .macos)
         store.reload()
         let plum = store.theme
 
@@ -99,14 +99,15 @@ final class ConfigStoreTests {
     @Test func missingThemeFileIsReported() throws {
         try folder.createMissingFiles()
         try write("theme = \"neon\"\n", to: folder.configFile)
-        let store = ConfigStore(folder: folder, platform: .macos)
+        let store = ConfigStore(folder: folder, access: .direct, platform: .macos)
         store.reload()
         #expect(store.theme.name == "baseline")
         #expect(store.error == ConfigError(file: "themes/neon.toml", problem: "file not found"))
     }
 
+    #if os(macOS)
     @Test func liveReloadPicksUpConfigAndThemeEdits() async throws {
-        let store = ConfigStore(folder: folder, platform: .macos, watchLatency: 0.01)
+        let store = ConfigStore(folder: folder, access: .direct, platform: .macos, watchLatency: 0.01)
         store.start()
         #expect(store.theme.name == "baseline")
         try await Task.sleep(for: .milliseconds(50))
@@ -117,5 +118,65 @@ final class ConfigStoreTests {
         try write("accent = \"#ff0000\"\n", to: folder.themeFile("midnight"))
         #expect(await waitUntil { store.theme[.accent] == ThemeColor(red: 1, green: 0, blue: 0) })
         #expect(store.theme[.rowSelection] == Theme.baseline[.rowSelection])
+    }
+    #endif
+
+    private func coordinatedWrite(_ text: String, to url: URL) throws {
+        var coordinationError: NSError?
+        var writeError: (any Error)?
+        NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: url, options: .forReplacing, error: &coordinationError) { url in
+            do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { writeError = error }
+        }
+        if let error = coordinationError ?? writeError { throw error }
+    }
+
+    @Test func coordinatedAccessReloadsThroughTheFilePresenter() async throws {
+        let store = ConfigStore(folder: folder, access: .coordinated, platform: .ios)
+        store.start()
+        defer { store.stop() }
+        #expect(await waitUntil { store.config.accounts.count == 2 })
+        #expect(store.theme.name == "baseline")
+
+        try coordinatedWrite("theme = \"moss\"\n[ios]\ntheme = \"ember\"\n[sync\n", to: folder.configFile)
+        #expect(await waitUntil { store.error?.line == 4 })
+        #expect(store.theme.name == "baseline")
+    }
+}
+
+@Suite struct FolderBookmarkTests {
+    let root = FileManager.default.temporaryDirectory.appending(path: "letterbox-bookmark-\(UUID().uuidString)", directoryHint: .isDirectory)
+    let suite = "letterbox-tests-\(UUID().uuidString)"
+
+    private var bookmark: FolderBookmark {
+        let suite = suite
+        return FolderBookmark(key: "folder", defaults: { UserDefaults(suiteName: suite)! })
+    }
+
+    @Test func nothingSavedResolvesToNil() {
+        #expect(bookmark.resolve() == nil)
+        #expect(!bookmark.isSaved)
+    }
+
+    @Test func savedFolderResolvesAfterMoving() throws {
+        let folder = root.appending(path: "Letterbox", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try bookmark.save(folder)
+        #expect(bookmark.isSaved)
+        #expect(bookmark.resolve()?.standardizedFileURL.resolvingSymlinksInPath() == folder.standardizedFileURL.resolvingSymlinksInPath())
+
+        let moved = root.appending(path: "Moved", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: folder, to: moved)
+        #expect(bookmark.resolve()?.standardizedFileURL.resolvingSymlinksInPath().lastPathComponent == "Moved")
+
+        bookmark.clear()
+        #expect(bookmark.resolve() == nil)
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
+
+    @Test func unreadableBookmarkResolvesToNil() {
+        UserDefaults(suiteName: suite)!.set(Data("nope".utf8), forKey: "folder")
+        #expect(bookmark.resolve() == nil)
+        UserDefaults.standard.removePersistentDomain(forName: suite)
     }
 }

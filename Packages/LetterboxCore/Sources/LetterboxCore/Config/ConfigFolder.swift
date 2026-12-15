@@ -9,11 +9,6 @@ public struct ConfigFolder: Sendable {
         self.root = root
     }
 
-    public static var iCloud: ConfigFolder {
-        ConfigFolder(root: FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Mobile Documents/com~apple~CloudDocs/Letterbox", directoryHint: .isDirectory))
-    }
-
     public var configFile: URL { root.appending(path: "config.toml") }
     public var themesFolder: URL { root.appending(path: "themes", directoryHint: .isDirectory) }
 

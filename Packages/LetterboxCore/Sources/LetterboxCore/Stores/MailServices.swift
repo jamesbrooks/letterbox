@@ -41,7 +41,7 @@ public final class MailServices: Sendable {
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     /// `now` and `sleep` drive Gmail request pacing and retries; tests pass a virtual clock's.
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), appleContacts: any AppleContactsSource = SystemContactsSource(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.now = now
         self.sleep = sleep
         self.simulateNewMail = simulateNewMail
@@ -58,7 +58,7 @@ public final class MailServices: Sendable {
         self.passwords = passwords
         outbox = Outbox(cache: cache, clients: clients, smtp: smtp, passwords: passwords, servers: { name in config.withLock { $0.smtp[name] } })
         drafts = DraftSync(clients: clients)
-        contacts = ContactsService(cache: cache, transport: transport)
+        contacts = ContactsService(cache: cache, transport: transport, appleContacts: appleContacts)
     }
 
     /// Gmail clients for sending and drafts, at interactive priority.

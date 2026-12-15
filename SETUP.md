@@ -49,6 +49,14 @@ Letterbox uses an **iOS** OAuth client, which is what Google's Sign-In docs spec
 
 You don't need the `.plist` Google offers to download. Keep it out of the repo.
 
+The iPhone app has its own iOS client, made the same way with bundle ID `net.jamesbrooks.letterbox.ios`. Put its ID in the same file:
+
+```
+GOOGLE_IOS_CLIENT_ID = <number>-<hash>.apps.googleusercontent.com
+```
+
+On first launch the iPhone app asks for the config folder in Files (iCloud Drive › Letterbox). It never pulls from the Pub/Sub subscription, which belongs to the Mac.
+
 ## 5. Pub/Sub
 
 Letterbox creates these on first run if they're missing, using the project owner's `pubsub` scope. To do it by hand:

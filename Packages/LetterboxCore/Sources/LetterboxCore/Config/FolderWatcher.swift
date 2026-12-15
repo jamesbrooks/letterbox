@@ -1,7 +1,16 @@
-import CoreServices
 import Foundation
+#if os(macOS)
+import CoreServices
+#endif
 
-final class FolderWatcher: @unchecked Sendable {
+/// Calls back when something in a folder changes, until stopped.
+public protocol FolderWatcher: AnyObject, Sendable {
+    func stop()
+}
+
+#if os(macOS)
+/// Sees every write to the folder, coordinated or not, so editors that save in place still reload the config.
+final class FSEventsFolderWatcher: FolderWatcher, @unchecked Sendable {
     private final class Handler {
         let onChange: @Sendable () -> Void
         init(_ onChange: @escaping @Sendable () -> Void) { self.onChange = onChange }
@@ -27,12 +36,50 @@ final class FolderWatcher: @unchecked Sendable {
         }
     }
 
-    deinit {
-        if let stream {
+    func stop() {
+        queue.sync {
+            guard let stream else { return }
             FSEventStreamStop(stream)
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
+            self.stream = nil
         }
+    }
+
+    deinit {
+        stop()
         handler.release()
+    }
+}
+#endif
+
+/// Hears coordinated changes to the folder and its files, which is how iCloud Drive and the Files app write on iOS.
+final class PresenterFolderWatcher: NSObject, NSFilePresenter, FolderWatcher, @unchecked Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue: OperationQueue
+    private let onChange: @Sendable () -> Void
+
+    init(url: URL, onChange: @escaping @Sendable () -> Void) {
+        presentedItemURL = url
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.name = "net.jamesbrooks.letterbox.folder-presenter"
+        presentedItemOperationQueue = queue
+        self.onChange = onChange
+        super.init()
+        NSFileCoordinator.addFilePresenter(self)
+    }
+
+    func stop() {
+        NSFileCoordinator.removeFilePresenter(self)
+    }
+
+    func presentedItemDidChange() { onChange() }
+    func presentedSubitemDidChange(at url: URL) { onChange() }
+    func presentedSubitemDidAppear(at url: URL) { onChange() }
+    func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { onChange() }
+    func accommodatePresentedSubitemDeletion(at url: URL, completionHandler: @escaping @Sendable (Error?) -> Void) {
+        onChange()
+        completionHandler(nil)
     }
 }

@@ -115,6 +115,8 @@ public final class MailStore {
     @ObservationIgnored var selectionBeforeSearch: ListSelection?
 
     public let services: MailServices?
+    /// Whether this device pulls Gmail notices from the Pub/Sub subscription; the phone must not, or the Mac would miss them.
+    public let pullsPubSub: Bool
     public var isConfigured: Bool { services != nil }
     public var isDemo: Bool { services?.isDemo ?? false }
 
@@ -140,8 +142,9 @@ public final class MailStore {
     @ObservationIgnored private var undoTimer: Task<Void, Never>?
     @ObservationIgnored private var contactsTimer: Task<Void, Never>?
 
-    public init(services: MailServices?) {
+    public init(services: MailServices?, pullsPubSub: Bool = true) {
         self.services = services
+        self.pullsPubSub = pullsPubSub
         guard let services else { return }
         let handler: @Sendable (ActionEvent) -> Void = { [weak self] event in
             Task { @MainActor in self?.handle(event) }
@@ -808,7 +811,7 @@ extension MailStore {
     func configurePush() {
         guard let services else { return }
         let personal = config.accounts.first
-        guard config.push.enabled else { return stopPush(.disabled) }
+        guard config.push.enabled, pullsPubSub else { return stopPush(.disabled) }
         guard let project = config.push.gcpProject, !project.isEmpty else {
             return stopPush(PushStatus(.off, "Set [push] gcp_project in config.toml to turn on push; checking every few minutes."))
         }
