@@ -84,16 +84,24 @@ public enum DemoMail {
         let mine = "James Brooks <\(me)>"
 
         if index == 0 {
-            add("lunch1", thread: "lunch", from: "Mum <mum@example.net>", subject: "Christmas lunch plans", minutesAgo: day + 200, text: "Are you bringing the pavlova again this year? Let me know numbers by Friday.\n\nLove, Mum")
-            add("lunch2", thread: "lunch", labels: ["SENT"], from: mine, to: "Mum <mum@example.net>", subject: "Re: Christmas lunch plans", minutesAgo: day + 90, text: "Yes! Pavlova is sorted. Two of us, maybe three.\n\n> Are you bringing the pavlova again this year?")
-            add("lunch3", thread: "lunch", labels: ["INBOX", "UNREAD"], from: "Mum <mum@example.net>", subject: "Re: Christmas lunch plans", minutesAgo: 95, text: "Lovely. Lunch at 1. Bring a chair if you can.\n\n> Yes! Pavlova is sorted.")
-            add("audio", labels: ["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"], from: "Bookworm Audio <offers@bookworm.example>", subject: "Celebrate the season with a $20 bonus", minutesAgo: 62, html: """
-            <html><head><style>.hero{background:url(https://images.bookworm.example/hero.jpg);padding:24px;color:#fff;background-color:#2b4a6f}</style><script>document.write('tracking')</script></head>
-            <body><div class="hero"><h1 style="margin:0">A $20 bonus for the holidays</h1></div>
-            <img src="https://images.bookworm.example/banner.png" width="560" alt="Holiday banner">
-            <p>Offers from $0.99 a month for 4 months; renews at the standard rate after.</p>
-            <p><a href="https://bookworm.example/offer" onclick="track()">See the offer</a></p>
-            <img src="https://t.bookworm.example/open.gif" width="1" height="1"></body></html>
+            add("vet1", thread: "vet", from: "Northside Vet <reception@northsidevet.example>", subject: "Surgery reminder for Pippin", minutesAgo: day + 200, text: "Pippin's eye procedure is on Friday, with admission at 8:20am. No food after 8pm the night before, and bring his eye drops.")
+            add("vet2", thread: "vet", labels: ["SENT"], from: mine, to: "Northside Vet <reception@northsidevet.example>", subject: "Re: Surgery reminder for Pippin", minutesAgo: day + 90, text: "He'll be there. Is there anything we should do differently with his anaesthetic this time?")
+            add("vet3", thread: "vet", labels: ["INBOX", "UNREAD"], from: "Northside Vet <reception@northsidevet.example>", subject: "Re: Surgery reminder for Pippin", minutesAgo: 25, text: "We'll keep him on an ECG through the procedure and call you as soon as he's awake.")
+            add("power", labels: ["INBOX", "UNREAD", "Label_1"], from: "Bright Energy <billing@brightenergy.example>", subject: "Your electricity bill is ready", minutesAgo: 55, html: """
+            <table width="100%" style="font-family:-apple-system,sans-serif"><tr><td>
+            <h2 style="margin:0 0 8px">Your electricity bill is ready</h2>
+            <p>Amount due: <b>$284.17</b> by 29 December.</p>
+            <p>Your usage is down 6% on last quarter.</p>
+            </td></tr></table>
+            """)
+            add("internet", labels: ["INBOX"], from: "Swift Internet <accounts@swiftinternet.example>", subject: "Your plan renews on 17 December", minutesAgo: 200, text: "Your 1000/100 plan renews automatically on 17 December. Nothing to do unless you want to change it.")
+            add("coffee", labels: ["INBOX", "UNREAD", "CATEGORY_PROMOTIONS"], from: "Ridgeline Coffee <hello@ridgeline.example>", subject: "Free delivery on beans this week", minutesAgo: 150, html: """
+            <html><head><style>.hero{background:url(https://images.ridgeline.example/hero.jpg);padding:24px;color:#fff;background-color:#5a3b2b}</style><script>document.write('tracking')</script></head>
+            <body><div class="hero"><h1 style="margin:0">Free delivery on beans this week</h1></div>
+            <img src="https://images.ridgeline.example/banner.png" width="560" alt="Coffee beans">
+            <p>Single origin, blends and decaf, delivered free until Sunday.</p>
+            <p><a href="https://ridgeline.example/beans" onclick="track()">Shop beans</a></p>
+            <img src="https://t.ridgeline.example/open.gif" width="1" height="1"></body></html>
             """)
             add("receipt", labels: ["INBOX", "Label_1"], from: "Mailhost <billing@mailhost.example>", subject: "Your receipt", minutesAgo: 3 * day, html: """
             <table width="100%" style="font-family:-apple-system,sans-serif"><tr><td><img src="cid:logo@mailhost" alt="Mailhost" width="48" height="48"></td>
@@ -114,7 +122,7 @@ public enum DemoMail {
             <p class="MsoNormal">Agenda items: <mark>send yours by Thursday</mark>.</p>
             <p class="MsoNormal"><span style="color:#7f7f7f">Pat Ellis | Secretary</span></p></div></body></html>
             """)
-            add("club", labels: ["INBOX"], from: "Chess Club Committee <committee@club.example>", subject: "Minutes from the November meeting", minutesAgo: 12 * day, text: "Attached are the minutes and the 2027 calendar draft.", attachments: [FakeGmailServer.Attachment(filename: "minutes.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%minutes\n".utf8))])
+            add("club", labels: ["INBOX"], from: "Kendo Club <committee@kendoclub.example>", subject: "Last training of the year and the 2027 calendar", minutesAgo: 300, text: "The last training for the year is Sunday 20 December. We start again on 11 January; the full 2027 calendar is attached.", attachments: [FakeGmailServer.Attachment(filename: "calendar-2027.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%calendar\n".utf8))])
             let lines = ["Measured the bench again; it's 2.4 m, not 2.6.", "Tiles arrived but two boxes are the wrong grey.", "Can you check the quote from the plumber?",
                          "Sparky is booked for Tuesday morning.", "I think we keep the old window and just reseal it.", "Paint samples are on the fence, have a look tonight.",
                          "Bin hire is $310 for a week; worth it?", "Found the receipt for the oven, it's still under warranty."]
@@ -132,18 +140,21 @@ public enum DemoMail {
                 list[list.count - 1].deliveredTo = [gmail, alias]
             }
         } else {
-            add("pr1", thread: "pr", from: "Priya Shah <priya@studio.example>", subject: "[Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 300, text: "Priya Shah opened pull request #9964.")
-            add("pr2", thread: "pr", from: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 120, text: "Looks good, one question about the CSV header.")
-            add("pr2b", thread: "pr", from: "Repo <notifications@repo.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 90, html: """
+            let checkout = "[harbourline/web] Checkout keeps the basket after the session expires (PR #1268)"
+            add("pr1", thread: "pr", from: "Mia Torres <notifications@repo.example>", subject: checkout, minutesAgo: 300, text: "Mia Torres opened pull request #1268. An expired session now restores the basket instead of emptying it.")
+            add("pr2", thread: "pr", from: "CI <notifications@repo.example>", subject: "Re: " + checkout, minutesAgo: 170, html: """
             <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f6f8fa;font-family:-apple-system,sans-serif"><tr><td style="padding:20px">
             <table width="100%" style="background:#ffffff;border:1px solid #d0d7de;border-radius:6px"><tr><td style="padding:16px">
-            <p style="margin:0 0 8px;color:#1f2328"><b>CI</b> finished checks for <b>#9964</b></p>
+            <p style="margin:0 0 8px;color:#1f2328"><b>CI</b> finished checks for <b>#1268</b></p>
             <p style="margin:0;color:#1a7f37">&#10003; 214 passed</p><p style="margin:0;color:#cf222e">&#10007; 0 failed</p>
             </td></tr></table><p style="color:#59636e;font-size:12px">You are receiving this because you are subscribed to this thread.</p></td></tr></table>
             """)
-            add("pr3", thread: "pr", labels: ["SENT"], from: mine, to: "Tom Reid <tom@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 60, text: "The header is fixed now; see the second commit.")
-            add("pr4", thread: "pr", labels: ["INBOX", "UNREAD"], from: "Priya Shah <priya@studio.example>", subject: "Re: [Repo] Pull request #9964: Fix duplicate rows in the export", minutesAgo: 12, html: "<p>Priya Shah updated pull request <b>#9964</b> and dropped the duplicate rows.</p><blockquote>The header is fixed now; see the second commit.</blockquote>")
-            add("tasks", labels: ["INBOX", "UNREAD"], from: "Taskboard <noreply@taskboard.example>", subject: "Monday: tasks due soon 1, tasks assigned 1", minutesAgo: 24, text: "Hi James, here is your daily update. Server OS upgrade is due today.")
+            add("pr3", thread: "pr", labels: ["SENT"], from: mine, to: "Mia Torres <notifications@repo.example>", subject: "Re: " + checkout, minutesAgo: 90, text: "Looks good. Could the restored basket keep its discount code too?")
+            add("pr4", thread: "pr", labels: ["INBOX", "UNREAD"], from: "Mia Torres <notifications@repo.example>", subject: "Re: " + checkout, minutesAgo: 40, html: "<p>Mia Torres pushed 1 commit to <b>#1268</b>.</p><blockquote>Discount codes come back with the basket now; see the second commit.</blockquote>")
+            add("review", labels: ["INBOX", "UNREAD"], from: "Mia Torres <notifications@repo.example>", subject: "[harbourline/web] Upgrade the CMS to 5.12.6 (PR #1271)", minutesAgo: 10, text: "Mia Torres requested your review on harbourline/web#1271.")
+            add("bump", labels: ["INBOX", "UNREAD"], from: "Depbot <notifications@repo.example>", subject: "[harbourline/web] Bump symfony/http-client and mailer (PR #1274)", minutesAgo: 80, text: "Bumps symfony/http-client from 7.3.1 to 7.3.4 and symfony/mailer from 7.3.0 to 7.3.4.")
+            add("build", labels: ["INBOX"], from: "CI <ci@builds.example>", subject: "Build passed on main", minutesAgo: 120, text: "harbourline/web main: 214 passed, 0 failed, deployed to staging.")
+            add("tasks", labels: ["INBOX", "UNREAD"], from: "Taskboard <noreply@taskboard.example>", subject: "Monday: tasks due soon 1, tasks assigned 1", minutesAgo: 240, text: "Hi James, here is your daily update. Server OS upgrade is due today.")
             add("vuln", thread: "vuln", from: "Ravi Kim <ravi@studio.example>", subject: "Critical, actively exploited runtime vulnerability", minutesAgo: day + 100, text: "Services not on the old runtime are unaffected; patching the rest tonight.")
             add("vuln2", thread: "vuln", labels: ["INBOX", "STARRED"], from: "Pat Ng <pat@studio.example>", subject: "Re: Critical, actively exploited runtime vulnerability", minutesAgo: day + 40, text: "Patched staging. Production after the 10pm window.")
             add("timesheet", labels: ["INBOX", "Label_1"], from: "Timesheets <noreply@timesheets.example>", subject: "Your timesheet for last week is due", minutesAgo: 16 * day, text: "Submit by Monday to keep invoicing on track.")
