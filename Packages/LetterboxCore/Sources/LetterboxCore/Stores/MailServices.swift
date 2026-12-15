@@ -71,6 +71,13 @@ public final class MailServices: Sendable {
         ComposeFactory(accounts: accounts, clients: sendClients, bodies: bodyLoader)
     }
 
+    /// The message's RFC 822 source as text; bytes that aren't UTF-8 are read as Latin-1.
+    @concurrent public func rawSource(of message: CachedMessage) async throws -> String {
+        guard let client = sendClients(message.accountID) else { throw AuthError.signInRequired }
+        let data = try await client.rawMessage(id: message.messageID)
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+    }
+
     func setConfig(_ config: AppConfig) {
         self.config.withLock { $0 = config }
     }

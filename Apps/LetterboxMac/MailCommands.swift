@@ -144,6 +144,9 @@ struct MailCommands: Commands {
             Button("Forward") { model?.compose(.forward) }
                 .keyboardShortcut(shortcut(.forward))
                 .disabled(!canReply)
+            Button("Copy Raw Source") { model?.copyRawSource() }
+                .keyboardShortcut("u", modifiers: [.option, .command])
+                .disabled(!canReply)
             Divider()
             Button(mail?.selectionIsUnread == false && hasSelection ? "Mark as Unread" : "Mark as Read") { model?.toggleRead() }
                 .keyboardShortcut(shortcut(.toggleRead))

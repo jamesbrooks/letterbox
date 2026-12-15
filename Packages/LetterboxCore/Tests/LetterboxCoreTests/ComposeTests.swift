@@ -41,6 +41,12 @@ struct ComposeTests {
 
     var factory: ComposeFactory { services.composeFactory(accounts: config.accounts) }
 
+    @Test func rawSourceIsTheMessagesRFC822Text() async throws {
+        let source = try await services.rawSource(of: try await cached("m1"))
+        #expect(source.contains("Subject: Your parcel"))
+        #expect(source.contains("Message-ID: <m1@fake.example>"))
+    }
+
     @Test func replyToACatchAllAliasComesFromTheAliasWithThreading() async throws {
         let draft = try await factory.respond(.reply, to: try await cached("m1"))
         #expect(draft.from == EmailAddress(name: "Sam Writer", address: "parcels@home.example"))

@@ -98,6 +98,19 @@ extension AppModel {
         }
     }
 
+    func copyRawSource() {
+        guard let services = mail.services, let message = replyTarget else { return }
+        Task {
+            do {
+                let source = try await services.rawSource(of: message)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(source, forType: .string)
+            } catch {
+                mail.notice = "Couldn't copy the raw source: \(error.localizedDescription)"
+            }
+        }
+    }
+
     func editDraft(_ message: CachedMessage) {
         guard let services = mail.services else { return }
         let factory = services.composeFactory(accounts: config.accounts)
