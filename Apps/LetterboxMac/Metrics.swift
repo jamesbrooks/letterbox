@@ -1,11 +1,19 @@
+import LetterboxCore
 import SwiftUI
 
 enum Metrics {
     static let sidebarWidth: CGFloat = 230
     static let listWidth: CGFloat = 370
+    static let minListWidth: CGFloat = 260
+    static let minReaderWidth: CGFloat = 420
+    static let minSearchWidth: CGFloat = 200
     static let headerHeight: CGFloat = 52
     static let trafficLightsWidth: CGFloat = 78
     static let flag = Color(red: 0xf5 / 255, green: 0xa6 / 255, blue: 0x23 / 255)
+
+    static func paneLayout(width: CGFloat, wantsSidebar: Bool) -> PaneLayout {
+        PaneLayout(width: width, wantsSidebar: wantsSidebar, sidebar: sidebarWidth, list: listWidth, minList: minListWidth, minReader: minReaderWidth)
+    }
 }
 
 struct IconButton: View {

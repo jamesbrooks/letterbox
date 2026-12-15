@@ -6,7 +6,12 @@ struct ReaderColumn: View {
     @Environment(\.theme) private var theme
     @Environment(ConfigStore.self) private var configStore
     @FocusState private var searchFocused: Bool
+    @State private var actionsWidth: CGFloat = 0
+    /// In a narrow reader, search was opened from its button and covers the actions until it ends.
+    @State private var searchOpen = false
     let model: AppModel?
+    /// The width the window gives the reader, which its content mustn't push past.
+    let width: CGFloat
 
     private var reader: ReaderStore? { model?.reader }
     private var mail: MailStore? { model?.mail }
@@ -14,29 +19,17 @@ struct ReaderColumn: View {
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(background: theme.color(.toolbar), leading: 10, trailing: 10) {
-                HStack(spacing: 2) {
-                    IconButton(systemImage: "square.and.pencil", label: "New Message (\(shortcut(.newMessage)))") { model?.compose(.new) }
-                        .disabled(mail?.isConfigured != true)
-                    Color.clear.frame(width: 10)
-                    Group {
-                        IconButton(systemImage: "arrowshape.turn.up.left", label: "Reply (\(shortcut(.reply)))") { model?.compose(.reply) }
-                        IconButton(systemImage: "arrowshape.turn.up.left.2", label: "Reply All (\(shortcut(.replyAll)))") { model?.compose(.replyAll) }
-                        IconButton(systemImage: "arrowshape.turn.up.right", label: "Forward (\(shortcut(.forward)))") { model?.compose(.forward) }
-                    }
-                    .disabled(model?.replyTarget == nil)
-                    Color.clear.frame(width: 10)
-                    Group {
-                        IconButton(systemImage: "archivebox", label: "Archive (\(shortcut(.archive)))") { model?.archive() }
-                        IconButton(systemImage: "trash", label: "Delete (\(shortcut(.delete)))") { model?.delete() }
-                        IconButton(systemImage: flagged ? "flag.fill" : "flag", label: "\(flagged ? "Unflag" : "Flag") (\(shortcut(.flag)))") { model?.toggleFlag() }
-                            .foregroundStyle(Metrics.flag)
-                    }
-                    .disabled(mail?.listSelection.isEmpty != false)
-                }
-                .foregroundStyle(theme.color(.secondaryText))
+                if !actionsHidden { actions }
                 Spacer(minLength: 12)
-                searchField
+                if searchCollapsed {
+                    IconButton(systemImage: "magnifyingglass", label: "Search (\(shortcut(.search)))", action: openSearch)
+                        .foregroundStyle(theme.color(.secondaryText))
+                        .disabled(mail?.isConfigured != true)
+                } else {
+                    searchField
+                }
             }
+            .onChange(of: model?.searchRequests) { _, _ in openSearch() }
 
             if let error = configStore.error {
                 ConfigErrorBanner(error: error, folder: configStore.folder.root)
@@ -59,6 +52,30 @@ struct ReaderColumn: View {
         .background(theme.color(.reader))
     }
 
+    private var actions: some View {
+        HStack(spacing: 2) {
+            IconButton(systemImage: "square.and.pencil", label: "New Message (\(shortcut(.newMessage)))") { model?.compose(.new) }
+                .disabled(mail?.isConfigured != true)
+            Color.clear.frame(width: 10)
+            Group {
+                IconButton(systemImage: "arrowshape.turn.up.left", label: "Reply (\(shortcut(.reply)))") { model?.compose(.reply) }
+                IconButton(systemImage: "arrowshape.turn.up.left.2", label: "Reply All (\(shortcut(.replyAll)))") { model?.compose(.replyAll) }
+                IconButton(systemImage: "arrowshape.turn.up.right", label: "Forward (\(shortcut(.forward)))") { model?.compose(.forward) }
+            }
+            .disabled(model?.replyTarget == nil)
+            Color.clear.frame(width: 10)
+            Group {
+                IconButton(systemImage: "archivebox", label: "Archive (\(shortcut(.archive)))") { model?.archive() }
+                IconButton(systemImage: "trash", label: "Delete (\(shortcut(.delete)))") { model?.delete() }
+                IconButton(systemImage: flagged ? "flag.fill" : "flag", label: "\(flagged ? "Unflag" : "Flag") (\(shortcut(.flag)))") { model?.toggleFlag() }
+                    .foregroundStyle(Metrics.flag)
+            }
+            .disabled(mail?.listSelection.isEmpty != false)
+        }
+        .foregroundStyle(theme.color(.secondaryText))
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionsWidth = $0 }
+    }
+
     private var searchField: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
@@ -69,8 +86,10 @@ struct ReaderColumn: View {
                 .focused($searchFocused)
                 .accessibilityIdentifier("searchField")
                 .disabled(mail?.isConfigured != true)
-                .onChange(of: searchFocused) { _, focused in model?.isSearchFocused = focused }
-                .onChange(of: model?.searchRequests) { _, _ in searchFocused = true }
+                .onChange(of: searchFocused) { _, focused in
+                    model?.isSearchFocused = focused
+                    if !focused, mail?.searchText.isEmpty != false { searchOpen = false }
+                }
                 .onExitCommand { endSearch() }
             if mail?.searchText.isEmpty == false {
                 Button(action: endSearch) {
@@ -82,14 +101,25 @@ struct ReaderColumn: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(minWidth: 240, maxWidth: 400)
+        .frame(minWidth: Metrics.minSearchWidth, maxWidth: actionsHidden ? .infinity : 400)
         .frame(height: 32)
         .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
 extension ReaderColumn {
+    /// Too narrow for the actions and a usable search field side by side, so search becomes a button as in Mail.
+    private var compactSearch: Bool { width < actionsWidth + 12 + Metrics.minSearchWidth + 20 }
+    private var searchCollapsed: Bool { compactSearch && !searchOpen }
+    private var actionsHidden: Bool { compactSearch && searchOpen }
+
+    private func openSearch() {
+        searchOpen = true
+        Task { @MainActor in searchFocused = true }
+    }
+
     private func endSearch() {
+        searchOpen = false
         mail?.endSearch()
         model?.focusList(selectingFirst: false)
     }

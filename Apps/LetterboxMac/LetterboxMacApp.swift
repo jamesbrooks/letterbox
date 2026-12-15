@@ -73,6 +73,9 @@ final class AppModel {
     @ObservationIgnored let composeWindows = ComposeWindows()
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
+    /// The window is too narrow for the sidebar, so it's hidden though the person hasn't hidden it.
+    var sidebarCrowded = false
+    @ObservationIgnored weak var mainWindow: NSWindow?
     /// Bumped to move keyboard focus to the message list.
     var listFocusRequest = ListFocusRequest()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []

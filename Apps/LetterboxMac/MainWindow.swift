@@ -8,25 +8,33 @@ struct MainWindow: View {
     let model: AppModel?
 
     var body: some View {
-        HStack(spacing: 0) {
-            if !sidebarCollapsed {
-                SidebarView(mail: model?.mail, toggleSidebar: toggleSidebar)
-                    .frame(width: Metrics.sidebarWidth)
-                    .transition(.move(edge: .leading))
+        GeometryReader { proxy in
+            let layout = Metrics.paneLayout(width: proxy.size.width, wantsSidebar: !sidebarCollapsed)
+            HStack(spacing: 0) {
+                if layout.showsSidebar {
+                    SidebarView(mail: model?.mail, toggleSidebar: toggleSidebar)
+                        .frame(width: Metrics.sidebarWidth)
+                        .transition(.move(edge: .leading))
+                    paneBorder
+                }
+                MessageListColumn(model: model, sidebarCollapsed: !layout.showsSidebar, toggleSidebar: toggleSidebar)
+                    .frame(width: layout.listWidth)
                 paneBorder
+                ReaderColumn(model: model, width: layout.readerWidth)
+                    .frame(width: max(layout.readerWidth, 0))
             }
-            MessageListColumn(model: model, sidebarCollapsed: sidebarCollapsed, toggleSidebar: toggleSidebar)
-                .frame(width: Metrics.listWidth)
-            paneBorder
-            ReaderColumn(model: model)
-                .frame(minWidth: 420, maxWidth: .infinity)
+            .animation(.easeInOut(duration: 0.2), value: layout.showsSidebar)
+            .onChange(of: [layout.showsSidebar, sidebarCollapsed], initial: true) {
+                model?.sidebarCrowded = !sidebarCollapsed && !layout.showsSidebar
+            }
         }
+        .frame(minWidth: Metrics.minListWidth + 1 + Metrics.minReaderWidth)
         .font(.system(size: 13))
         .foregroundStyle(theme.color(.text))
         .background(theme.color(.window))
         .ignoresSafeArea()
         .frame(minHeight: 500)
-        .background(WindowConfigurator())
+        .background(WindowConfigurator(model: model))
         .preferredColorScheme(theme.colorScheme)
         .onChange(of: model?.mail.listSelection.focus) { _, _ in
             model?.reader.show(model?.mail.focusedConversation)
@@ -48,7 +56,7 @@ struct MainWindow: View {
     }
 
     private func toggleSidebar() {
-        withAnimation(.easeInOut(duration: 0.2)) { sidebarCollapsed.toggle() }
+        AppModel.toggleSidebar(model, collapsed: $sidebarCollapsed)
     }
 }
 
@@ -135,10 +143,13 @@ struct TitleBarArea: NSViewRepresentable {
 }
 
 private struct WindowConfigurator: NSViewRepresentable {
+    let model: AppModel?
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [model] in
             guard let window = view.window else { return }
+            model?.mainWindow = window
             let toolbar = NSToolbar(identifier: "main")
             window.toolbar = toolbar
             window.toolbarStyle = .unified
@@ -154,4 +165,20 @@ private struct WindowConfigurator: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
+}
+
+extension AppModel {
+    /// Hides the sidebar, or shows it and widens the window when it's too narrow to fit one.
+    static func toggleSidebar(_ model: AppModel?, collapsed: Binding<Bool>) {
+        let shown = !collapsed.wrappedValue && model?.sidebarCrowded != true
+        withAnimation(.easeInOut(duration: 0.2)) { collapsed.wrappedValue = shown }
+        guard !shown, let window = model?.mainWindow, let screen = window.screen,
+              !Metrics.paneLayout(width: window.contentLayoutRect.width, wantsSidebar: true).showsSidebar else { return }
+        let wanted = Metrics.sidebarWidth + 1 + Metrics.listWidth + 1 + Metrics.minReaderWidth
+        let visible = screen.visibleFrame
+        var frame = window.frame
+        frame.size.width = min(frame.width + wanted - window.contentLayoutRect.width, visible.width)
+        frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - frame.width))
+        window.setFrame(frame, display: true, animate: true)
+    }
 }

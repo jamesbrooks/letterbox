@@ -99,8 +99,8 @@ struct MailCommands: Commands {
                 .keyboardShortcut(shortcut(.search))
         }
         CommandGroup(replacing: .sidebar) {
-            Button(sidebarCollapsed ? "Show Sidebar" : "Hide Sidebar") {
-                withAnimation(.easeInOut(duration: 0.2)) { sidebarCollapsed.toggle() }
+            Button(sidebarCollapsed || model?.sidebarCrowded == true ? "Show Sidebar" : "Hide Sidebar") {
+                AppModel.toggleSidebar(model, collapsed: $sidebarCollapsed)
             }
             .keyboardShortcut(shortcut(.toggleSidebar))
             Toggle("Show Only Unread Messages", isOn: Binding(get: { mail?.unreadOnly ?? false }, set: { mail?.unreadOnly = $0 }))
