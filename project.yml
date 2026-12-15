@@ -77,6 +77,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LBGoogleClientID: $(GOOGLE_IOS_CLIENT_ID)
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [net.jamesbrooks.letterbox.ios.refresh]
     dependencies:
       - package: LetterboxCore
     settings:

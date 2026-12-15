@@ -1,10 +1,12 @@
+import BackgroundTasks
 import LetterboxCore
 import Network
 import SwiftUI
+import UserNotifications
 
 @main
 struct LetterboxiOSApp: App {
-    @State private var app = AppState()
+    @State private var app = AppState.make()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -16,8 +18,15 @@ struct LetterboxiOSApp: App {
             RootView(app: app)
                 .task { app.start() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { app.becameActive() }
+                    switch phase {
+                    case .active: app.becameActive()
+                    case .background: AppState.scheduleRefresh()
+                    default: break
+                    }
                 }
+        }
+        .backgroundTask(.appRefresh(AppState.refreshTaskID)) {
+            await AppState.refreshInBackground()
         }
     }
 }
@@ -26,6 +35,9 @@ struct LetterboxiOSApp: App {
 @MainActor
 @Observable
 final class AppState {
+    nonisolated static let refreshTaskID = "net.jamesbrooks.letterbox.ios.refresh"
+    /// The one app state, for the background refresh task, which runs outside any view.
+    private(set) static var shared: AppState?
     private(set) var configStore: ConfigStore?
     private(set) var model: AppModel?
     /// The folder picked in Files, if its bookmark still resolves.
@@ -42,6 +54,12 @@ final class AppState {
         #else
         false
         #endif
+    }
+
+    static func make() -> AppState {
+        let state = AppState()
+        shared = state
+        return state
     }
 
     func start() {
@@ -74,6 +92,38 @@ final class AppState {
     func becameActive() {
         configStore?.reload()
         model?.mail.syncAll()
+    }
+
+    /// Asks iOS for a Background App Refresh in about 15 minutes; iOS decides when it really runs.
+    nonisolated static func scheduleRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: refreshTaskID)
+        request.earliestBeginDate = .now.addingTimeInterval(15 * 60)
+        do {
+            try BGTaskScheduler.shared.submit(request)
+        } catch {
+            Log.sync.error("Couldn't schedule a background refresh: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    static func refreshInBackground() async {
+        await shared?.backgroundRefresh()
+    }
+
+    /// Background App Refresh: load the config if this launch hasn't, sync every account, set the badge.
+    func backgroundRefresh() async {
+        Self.scheduleRefresh()
+        start()
+        for _ in 0..<100 where model == nil {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard let model else {
+            Log.sync.info("Background refresh skipped: no config loaded")
+            return
+        }
+        let started = Date.now
+        await model.mail.syncAllAndWait()
+        await model.updateBadge()
+        Log.sync.info("Background refresh synced in \(Date.now.timeIntervalSince(started), format: .fixed(precision: 2), privacy: .public) s")
     }
 
     private func open(_ url: URL, access: ConfigAccess) {
@@ -127,11 +177,14 @@ final class AppModel {
     /// The window's undo manager, which shake to undo also uses.
     @ObservationIgnored weak var undoManager: UndoManager?
     @ObservationIgnored var toastTimer: Task<Void, Never>?
+    @ObservationIgnored private var badgeCount: Int?
+    @ObservationIgnored private let isDemo: Bool
     @ObservationIgnored private var config: AppConfig?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    private init(services: MailServices?) {
+    private init(services: MailServices?, demo: Bool) {
+        isDemo = demo
         mail = MailStore(services: services, pullsPubSub: false)
         reader = ReaderStore(loader: services?.bodyLoader)
     }
@@ -148,7 +201,7 @@ final class AppModel {
         #else
         services = MailServices.live(clientID: Bundle.main.object(forInfoDictionaryKey: "LBGoogleClientID") as? String)
         #endif
-        let model = AppModel(services: services)
+        let model = AppModel(services: services, demo: demo)
         model.start(config: config, theme: theme)
         return model
     }
@@ -163,6 +216,31 @@ final class AppModel {
             Task { @MainActor in self?.mail.setNetworkAvailable(available) }
         }
         pathMonitor.start(queue: .global(qos: .utility))
+        if !isDemo {
+            Task { _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.badge]) }
+        }
+        observeBadge()
+    }
+
+    /// Keeps the app badge on the unified Inbox count, as the Mac's Dock badge.
+    private func observeBadge() {
+        withObservationTracking {
+            _ = mail.inboxUnreadTotal
+        } onChange: { @Sendable [weak self] in
+            Task { @MainActor in self?.observeBadge() }
+        }
+        Task { await updateBadge() }
+    }
+
+    func updateBadge() async {
+        let count = mail.inboxUnreadTotal
+        guard count != badgeCount else { return }
+        badgeCount = count
+        do {
+            try await UNUserNotificationCenter.current().setBadgeCount(count)
+        } catch {
+            Log.ui.debug("Badge not set: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func apply(_ config: AppConfig, theme: Theme) {
