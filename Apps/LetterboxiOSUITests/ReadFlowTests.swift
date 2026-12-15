@@ -38,4 +38,37 @@ final class ReadFlowTests: XCTestCase {
         XCTAssertTrue(mailboxes.buttons["mailbox-sent"].exists)
         XCTAssertTrue(app.staticTexts["Personal"].exists, "no Personal section")
     }
+
+    func testHTMLBodyRendersAgainWhenReopened() {
+        let list = app.collectionViews["messageList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "the Inbox didn't open")
+        let row = list.staticTexts["Your electricity bill is ready"].firstMatch
+        let body = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'usage is down'")).firstMatch
+
+        for attempt in 1...2 {
+            XCTAssertTrue(row.waitForExistence(timeout: 10), "no bill row on attempt \(attempt)")
+            row.tap()
+            XCTAssertTrue(body.waitForExistence(timeout: 15), "the HTML body didn't render on attempt \(attempt)")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+    }
+
+    func testReopenedHTMLCardHasItsFinalHeightAtOnce() {
+        let list = app.collectionViews["messageList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "the Inbox didn't open")
+        let row = list.staticTexts["Your electricity bill is ready"].firstMatch
+        let body = app.webViews.firstMatch
+
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "no bill row")
+        row.tap()
+        XCTAssertTrue(body.staticTexts.matching(NSPredicate(format: "label CONTAINS 'usage is down'")).firstMatch.waitForExistence(timeout: 15), "the HTML body didn't render")
+        Thread.sleep(forTimeInterval: 1.5)
+        let height = body.frame.height
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(body.waitForExistence(timeout: 2), "no web view on reopen")
+        XCTAssertEqual(body.frame.height, height, accuracy: 1, "the reopened card started at another height")
+    }
 }

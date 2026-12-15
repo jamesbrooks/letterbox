@@ -34,6 +34,23 @@ public final class ReaderStore {
     @ObservationIgnored private var bodyTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private var chronological: [CachedMessage] = []
     @ObservationIgnored private var requests = 0
+    @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private var openedAt: Date?
+    @ObservationIgnored private var zooms: [String: Double] = [:]
+    /// Bodies of recently read messages, so reopening one within a couple of minutes needs no cache read or sanitising.
+    @ObservationIgnored private var recentBodies = ExpiringCache<String, RecentBody>(countLimit: 30, costLimit: 8_000_000, lifetime: 120) { $0.body.rendered.html.utf8.count }
+    /// Measured layouts of recently read messages, so a reopened card starts at its real size.
+    @ObservationIgnored private var recentLayouts = ExpiringCache<String, CardLayout>(countLimit: 300, lifetime: 600)
+
+    private struct RecentBody {
+        var palette: ReaderPalette
+        var body: LoadedBody
+    }
+
+    private struct CardLayout {
+        var height: Double
+        var zoom: Double
+    }
 
     public var newestFirst = false {
         didSet {
@@ -57,8 +74,9 @@ public final class ReaderStore {
         public var token: Int
     }
 
-    public init(loader: BodyLoader?) {
+    public init(loader: BodyLoader?, now: @escaping @Sendable () -> Date = Date.init) {
         self.loader = loader
+        self.now = now
     }
 
     public var focused: CachedMessage? {
@@ -73,8 +91,10 @@ public final class ReaderStore {
         reset()
         self.conversation = conversation
         guard let conversation else { return }
+        openedAt = now()
         set(ConversationLayout.visible([conversation.message], opened: conversation.message))
         focusedID = conversation.message.messageID
+        logIfReady()
         guard let loader else { return }
         isLoading = true
         threadTask = Task { [weak self] in
@@ -86,6 +106,7 @@ public final class ReaderStore {
             let target = ConversationLayout.initialTarget(visible, opened: conversation.message, firstUnreadID: conversation.firstUnreadMessageID)
             self.focusedID = target?.messageID
             self.isLoading = false
+            self.logIfReady()
             if let target {
                 self.requests += 1
                 self.scrollRequest = ScrollRequest(messageID: target.messageID, token: self.requests)
@@ -136,12 +157,28 @@ public final class ReaderStore {
             guard let self, !Task.isCancelled, self.bodies[message.messageID] == .loading else { return }
             self.bodies[message.messageID] = state
             self.bodyTasks[message.messageID] = nil
+            if let body = state.loaded { self.recentBodies.set(RecentBody(palette: palette, body: body), for: message.messageID, now: self.now()) }
+            self.logIfReady()
         }
     }
 
-    public func setHeight(_ height: Double, for messageID: String) {
+    /// The fit zoom last measured for a card, so a fresh web view can start at it.
+    public func zoom(for messageID: String) -> Double? { zooms[messageID] }
+
+    public func setHeight(_ height: Double, zoom: Double = 1, for messageID: String) {
+        zooms[messageID] = zoom
+        recentLayouts.set(CardLayout(height: height, zoom: zoom), for: messageID, now: now())
         guard abs((heights[messageID] ?? 0) - height) >= 1 else { return }
         heights[messageID] = height
+        logIfReady()
+    }
+
+    /// Logs how long the opened card took to have its body and final height.
+    private func logIfReady() {
+        guard let openedAt, let id = focusedID, let body = bodies[id]?.loaded else { return }
+        guard body.rendered.plainText != nil || heights[id] != nil else { return }
+        self.openedAt = nil
+        Log.ui.debug("reader ready in \(Int(self.now().timeIntervalSince(openedAt) * 1000)) ms")
     }
 
     public func allowImages(_ allowance: ImageAllowance, for message: CachedMessage) {
@@ -173,20 +210,51 @@ public final class ReaderStore {
 
     private func set(_ visible: [CachedMessage]) {
         chronological = ConversationLayout.ordered(visible, newestFirst: false)
+        fillFromRecent(visible)
         messages = ConversationLayout.ordered(chronological, newestFirst: newestFirst)
     }
 
+    private func fillFromRecent(_ visible: [CachedMessage]) {
+        let time = now()
+        for message in visible {
+            let id = message.messageID
+            if bodies[id] == nil, let recent = recentBodies.value(for: id, now: time), recent.palette == palette {
+                bodies[id] = .loaded(recent.body)
+            }
+            if heights[id] == nil, let layout = recentLayouts.value(for: id, now: time) {
+                heights[id] = layout.height
+                zooms[id] = layout.zoom
+            }
+        }
+    }
+
+    /// Restarts the time limits from the moment a thread closes, since that's when a reopen is likely.
+    private func keepRecent() {
+        let time = now()
+        for (id, state) in bodies {
+            if let body = state.loaded { recentBodies.set(RecentBody(palette: palette, body: body), for: id, now: time) }
+        }
+        for (id, height) in heights {
+            recentLayouts.set(CardLayout(height: height, zoom: zooms[id] ?? 1), for: id, now: time)
+        }
+        recentBodies.removeExpired(now: time)
+        recentLayouts.removeExpired(now: time)
+    }
+
     private func reset() {
+        keepRecent()
         threadTask?.cancel()
         bodyTasks.values.forEach { $0.cancel() }
         bodyTasks = [:]
         bodies = [:]
         details = [:]
         heights = [:]
+        zooms = [:]
         chronological = []
         messages = []
         focusedID = nil
         isLoading = false
+        openedAt = nil
         presentation = .mailStack
     }
 }

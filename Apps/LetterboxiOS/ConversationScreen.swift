@@ -352,11 +352,14 @@ private struct AttachmentStrip: View {
 }
 
 /// A few reader web views shared by every card: a card takes one while near the screen and gives it back after.
+/// The last two finished pages stay drawn for 90 seconds, so reopening one of them shows it at once.
 @MainActor
 final class ReaderWebViewPool {
     static let shared = ReaderWebViewPool()
     private var idle: [ReaderWebView] = []
     private let maxIdle = 1
+    private var recent = ReuseShelf<ReaderWebView.Page, ReaderWebView>(limit: 2, lifetime: 90)
+    private var trimTask: Task<Void, Never>?
 
     private lazy var configuration: WKWebViewConfiguration = {
         let configuration = WKWebViewConfiguration()
@@ -367,8 +370,13 @@ final class ReaderWebViewPool {
         return configuration
     }()
 
-    func take() -> ReaderWebView {
-        if let view = idle.popLast() { return view }
+    /// The view that last showed this page if it's still kept, else a blank one.
+    func take(_ page: ReaderWebView.Page) -> ReaderWebView {
+        if let view = recent.take(page, now: .now) { return view }
+        if let view = idle.popLast() ?? recent.takeOldest() {
+            view.forget()
+            return view
+        }
         let view = ReaderWebView(frame: .zero, configuration: configuration)
         view.isOpaque = false
         view.backgroundColor = .clear
@@ -379,14 +387,37 @@ final class ReaderWebViewPool {
     }
 
     func give(_ view: ReaderWebView) {
-        view.stopLoading()
         view.navigationDelegate = nil
         view.onWidthChange = nil
         view.removeFromSuperview()
-        guard idle.count < maxIdle else { return }
-        view.pageZoom = 1
-        view.loadHTMLString("", baseURL: nil)
-        idle.append(view)
+        if let page = view.page {
+            recycle(recent.put(view, for: page, now: .now))
+            scheduleTrim()
+        } else {
+            view.stopLoading()
+            recycle([view])
+        }
+    }
+
+    private func recycle(_ views: [ReaderWebView]) {
+        for view in views {
+            view.forget()
+            guard idle.count < maxIdle else { continue }
+            view.pageZoom = 1
+            view.loadHTMLString("", baseURL: nil)
+            idle.append(view)
+        }
+    }
+
+    private func scheduleTrim() {
+        trimTask?.cancel()
+        guard let due = recent.nextExpiry else { return }
+        trimTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(due.timeIntervalSinceNow, 0) + 0.5))
+            guard let self, !Task.isCancelled else { return }
+            recycle(recent.removeExpired(now: .now))
+            scheduleTrim()
+        }
     }
 }
 
@@ -400,7 +431,12 @@ struct MessageWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UIView {
         let slot = UIView()
-        let webView = ReaderWebViewPool.shared.take()
+        let page = ReaderWebView.Page(messageID: messageID, html: html)
+        let webView = ReaderWebViewPool.shared.take(page)
+        if webView.page == page {
+            context.coordinator.loadedHTML = html
+            context.coordinator.isFinished = true
+        }
         webView.frame = slot.bounds
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         webView.navigationDelegate = context.coordinator
@@ -452,7 +488,8 @@ struct MessageWebView: UIViewRepresentable {
             guard let webView, let wantedHTML, wantedHTML != loadedHTML, webView.bounds.width > 0 else { return }
             loadedHTML = wantedHTML
             isFinished = false
-            webView.pageZoom = 1
+            webView.forget()
+            webView.pageZoom = reader.zoom(for: messageID) ?? 1
             webView.loadHTMLString(wantedHTML, baseURL: nil)
         }
 
@@ -460,38 +497,61 @@ struct MessageWebView: UIViewRepresentable {
             guard let webView else { return }
             if loadedHTML != wantedHTML {
                 loadIfReady()
-            } else if isFinished {
-                measure(webView)
+            } else if isFinished, abs(webView.bounds.width - webView.measuredWidth) >= 1 {
+                measure(webView, refit: true)
             }
         }
 
+
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             isFinished = true
-            measure(webView)
+            guard let view = webView as? ReaderWebView else { return }
+            if let html = loadedHTML { view.page = ReaderWebView.Page(messageID: messageID, html: html) }
+            measure(view, refit: reader.zoom(for: messageID) == nil)
         }
 
         /// Mail wider than the card is zoomed out to fit, as iOS Mail fits newsletters, then the height is measured.
-        func measure(_ webView: WKWebView) {
+        func measure(_ webView: ReaderWebView, refit: Bool) {
             let id = messageID
             let available = webView.bounds.width
             guard available > 0 else { return }
+            webView.measuredWidth = available
             Task { @MainActor in
-                webView.pageZoom = 1
-                let width = try? await webView.callAsyncJavaScript("return document.documentElement.scrollWidth", contentWorld: .defaultClient) as? NSNumber
-                if let width, Double(truncating: width) > available + 1 {
-                    webView.pageZoom = max(available / Double(truncating: width), 0.25)
+                if refit {
+                    webView.pageZoom = 1
+                    let width = try? await webView.callAsyncJavaScript("return document.documentElement.scrollWidth", contentWorld: .defaultClient) as? NSNumber
+                    if let width, Double(truncating: width) > available + 1 {
+                        webView.pageZoom = max(available / Double(truncating: width), 0.25)
+                    }
                 }
                 let value = try? await webView.callAsyncJavaScript("return document.documentElement.getBoundingClientRect().height", contentWorld: .defaultClient)
                 guard let number = value as? NSNumber, self.messageID == id else { return }
-                reader.setHeight(ceil(Double(truncating: number) * webView.pageZoom), for: id)
+                reader.setHeight(ceil(Double(truncating: number) * webView.pageZoom), zoom: webView.pageZoom, for: id)
             }
         }
     }
 }
 
 final class ReaderWebView: WKWebView {
-    var onWidthChange: (() -> Void)?
+    /// A finished page: the message it shows and the HTML it was given.
+    struct Page: Equatable {
+        var messageID: String
+        var html: String
+    }
+
+    /// The page this view has drawn, kept while it waits on the pool's shelf.
+    var page: Page?
+    /// The width the page was last measured at, so a kept page isn't refitted at the same width.
+    var measuredWidth: CGFloat = 0
+    /// A new listener hears the next width even when a pooled view comes back at its old width.
+    var onWidthChange: (() -> Void)? { didSet { lastWidth = 0 } }
     private var lastWidth: CGFloat = 0
+
+    /// Drops what the view knew about its last page when it goes to another.
+    func forget() {
+        page = nil
+        measuredWidth = 0
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()

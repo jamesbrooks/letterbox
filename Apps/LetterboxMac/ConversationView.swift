@@ -383,12 +383,14 @@ private struct AttachmentStrip: View {
 }
 
 /// A few reader web views shared by every card: a card takes one while near the screen and gives it back after.
+/// The last two finished pages stay drawn for 90 seconds, so reopening one of them shows it at once.
 @MainActor
 final class ReaderWebViewPool {
     static let shared = ReaderWebViewPool()
     private var idle: [ReaderWebView] = []
     private let maxIdle = 1
-    private(set) var inUse = 0
+    private var recent = ReuseShelf<ReaderWebView.Page, ReaderWebView>(limit: 2, lifetime: 90)
+    private var trimTask: Task<Void, Never>?
 
     private lazy var configuration: WKWebViewConfiguration = {
         let configuration = WKWebViewConfiguration()
@@ -398,9 +400,13 @@ final class ReaderWebViewPool {
         return configuration
     }()
 
-    func take() -> ReaderWebView {
-        inUse += 1
-        if let view = idle.popLast() { return view }
+    /// The view that last showed this page if it's still kept, else a blank one.
+    func take(_ page: ReaderWebView.Page) -> ReaderWebView {
+        if let view = recent.take(page, now: .now) { return view }
+        if let view = idle.popLast() ?? recent.takeOldest() {
+            view.page = nil
+            return view
+        }
         let view = ReaderWebView(frame: .zero, configuration: configuration)
         view.setValue(false, forKey: "drawsBackground")
         view.underPageBackgroundColor = .clear
@@ -408,18 +414,40 @@ final class ReaderWebViewPool {
     }
 
     func give(_ view: ReaderWebView) {
-        inUse -= 1
-        view.stopLoading()
         view.navigationDelegate = nil
         view.onWidthChange = nil
         view.removeFromSuperview()
-        guard idle.count < maxIdle else { return }
-        view.loadHTMLString("", baseURL: nil)
-        idle.append(view)
+        if let page = view.page {
+            recycle(recent.put(view, for: page, now: .now))
+            scheduleTrim()
+        } else {
+            view.stopLoading()
+            recycle([view])
+        }
+    }
+
+    private func recycle(_ views: [ReaderWebView]) {
+        for view in views {
+            view.page = nil
+            guard idle.count < maxIdle else { continue }
+            view.loadHTMLString("", baseURL: nil)
+            idle.append(view)
+        }
+    }
+
+    private func scheduleTrim() {
+        trimTask?.cancel()
+        guard let due = recent.nextExpiry else { return }
+        trimTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(due.timeIntervalSinceNow, 0) + 0.5))
+            guard let self, !Task.isCancelled else { return }
+            recycle(recent.removeExpired(now: .now))
+            scheduleTrim()
+        }
     }
 }
 
-/// One card's body: no JavaScript in pages, no persistent storage, links open in the browser, sized to its content.
+/// One card's body: no JavaScript in pages, no persistent storage, links open in the browser, sized to its content and never scrolled inside.
 struct MessageWebView: NSViewRepresentable {
     let html: String
     let messageID: String
@@ -429,7 +457,9 @@ struct MessageWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let slot = NSView()
-        let webView = ReaderWebViewPool.shared.take()
+        let page = ReaderWebView.Page(messageID: messageID, html: html)
+        let webView = ReaderWebViewPool.shared.take(page)
+        if webView.page == page { context.coordinator.loadedHTML = html }
         webView.frame = slot.bounds
         webView.autoresizingMask = [.width, .height]
         webView.navigationDelegate = context.coordinator
@@ -447,6 +477,7 @@ struct MessageWebView: NSViewRepresentable {
         coordinator.messageID = messageID
         guard coordinator.loadedHTML != html, let webView = coordinator.webView else { return }
         coordinator.loadedHTML = html
+        webView.page = nil
         webView.loadHTMLString(html, baseURL: nil)
     }
 
@@ -477,6 +508,7 @@ struct MessageWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if let html = loadedHTML, let view = webView as? ReaderWebView { view.page = ReaderWebView.Page(messageID: messageID, html: html) }
             measure(webView)
         }
 
@@ -493,6 +525,14 @@ struct MessageWebView: NSViewRepresentable {
 
 /// Passes vertical scrolling to the reader's scroll view, since the web view is as tall as its content.
 final class ReaderWebView: WKWebView {
+    /// A finished page: the message it shows and the HTML it was given.
+    struct Page: Equatable {
+        var messageID: String
+        var html: String
+    }
+
+    /// The page this view has drawn, kept while it waits on the pool's shelf.
+    var page: Page?
     var onWidthChange: (() -> Void)?
     private var lastWidth: CGFloat = 0
 
