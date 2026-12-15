@@ -268,6 +268,12 @@ public enum BodyRenderer {
         return result + escape(source.substring(from: location))
     }
 
+    /// Script returning a reader page's full height in CSS pixels, counting content that spills past the root box.
+    public static let heightScript = "const b = document.body, r = b.getBoundingClientRect(), m = parseFloat(getComputedStyle(b).marginBottom) || 0; return Math.max(document.documentElement.getBoundingClientRect().height, r.top + Math.max(r.height, b.scrollHeight) + m)"
+
+    /// Script that lets fixed-width tables shrink when a page is wider than its view, as Mail wraps them, then returns `heightScript`'s height.
+    public static let fitAndHeightScript = "const root = document.documentElement; root.classList.remove('lb-fit'); if (root.scrollWidth > root.clientWidth + 1) root.classList.add('lb-fit'); " + heightScript
+
     static func wrap(_ body: String, allowRemote: Bool, styled: Bool, palette: ReaderPalette, extraHead: String) -> String {
         let base: String
         if styled {
@@ -283,7 +289,7 @@ public enum BodyRenderer {
         <meta name="color-scheme" content="\(scheme)">\
         <style>img{max-width:100%;height:auto}.lb-plain{white-space:pre-wrap}.lb-quote{color:#6e6e73}\
         blockquote{margin:0 0 0 .6em;padding-left:.8em;border-left:2px solid #d2d2d7;color:#424245}\(base)</style>\
-        \(extraHead)<style>:root,:root>body{height:auto!important;min-height:0!important}</style></head><body>\(body)</body></html>
+        \(extraHead)<style>:root,:root>body{height:auto!important;min-height:0!important}:root{overflow:hidden!important}:root.lb-fit table,:root.lb-fit td,:root.lb-fit th{width:auto!important;min-width:0!important}:root.lb-fit body *{max-width:100%!important}:root.lb-fit td,:root.lb-fit th{overflow-wrap:anywhere}:root.lb-fit pre{white-space:pre-wrap!important}</style></head><body>\(body)</body></html>
         """
     }
 }

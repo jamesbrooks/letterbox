@@ -515,7 +515,7 @@ struct MessageWebView: NSViewRepresentable {
         func measure(_ webView: WKWebView) {
             let id = messageID
             Task { @MainActor in
-                let value = try? await webView.callAsyncJavaScript("return document.documentElement.getBoundingClientRect().height", contentWorld: .defaultClient)
+                let value = try? await webView.callAsyncJavaScript(BodyRenderer.fitAndHeightScript, contentWorld: .defaultClient)
                 guard let number = value as? NSNumber, self.messageID == id else { return }
                 reader.setHeight(ceil(Double(truncating: number)), for: id)
             }

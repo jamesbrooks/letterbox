@@ -579,7 +579,7 @@ struct MessageWebView: UIViewRepresentable {
                         webView.pageZoom = max(available / Double(truncating: width), 0.25)
                     }
                 }
-                let value = try? await webView.callAsyncJavaScript("return document.documentElement.getBoundingClientRect().height", contentWorld: .defaultClient)
+                let value = try? await webView.callAsyncJavaScript(BodyRenderer.heightScript, contentWorld: .defaultClient)
                 guard let number = value as? NSNumber, self.messageID == id else { return }
                 reader.setHeight(ceil(Double(truncating: number) * webView.pageZoom), zoom: webView.pageZoom, for: id)
             }

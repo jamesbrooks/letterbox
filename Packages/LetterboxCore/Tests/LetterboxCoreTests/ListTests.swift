@@ -210,6 +210,8 @@ struct SanitizerTests {
         let override = try #require(rendered.range(of: ":root,:root>body{height:auto!important;min-height:0!important}"))
         #expect(senderRule.upperBound < override.lowerBound)
         #expect(BodyRenderer.render(html: nil, text: "Hi", allowRemote: false).html.contains(":root,:root>body{height:auto!important"))
+        #expect(rendered.contains(":root{overflow:hidden!important}"))
+        #expect(rendered.contains(":root.lb-fit table"))
     }
 
     @Test func readerPagesLayOutAtTheDeviceWidth() {
