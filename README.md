@@ -2,11 +2,11 @@
 
 ![Letterbox showing a conversation in the unified inbox](.github/screenshot.png)
 
-A bespoke mail client for macOS. It shows two Gmail-backed accounts in one inbox and is set up through a TOML file.
+A bespoke mail client for macOS. It puts one or more Gmail accounts in a single inbox and is set up through a TOML file.
 
-It stays light. With both accounts loaded it idles at ~70 MB of memory and averages ~0.3% CPU. Mail.app on the same two accounts used ~940 MB and ~2% CPU.
+It stays light. With two accounts loaded it idles at ~70 MB of memory and averages ~0.3% CPU. Mail.app on the same two accounts used ~940 MB and ~2% CPU.
 
-- One unified inbox and Sent folder across both accounts, with per-account labels
+- One unified inbox and Sent folder across all your accounts, with per-account labels
 - Reads mail through the Gmail API, with a local cache and push updates through Pub/Sub
 - Conversation view that follows Mail's dark-mode colours
 - Compose, reply and forward with rich text, attachments, Gmail drafts and Undo Send
