@@ -21,7 +21,7 @@ struct NotificationSelectionTests {
             message("spam", labels: ["INBOX", "UNREAD", "SPAM"]),
             message("draft", labels: ["INBOX", "UNREAD", "DRAFT"]),
         ]
-        let selected = NewMailNotifications.select(messages, myAddresses: ["me@example.com"])
+        let selected = NewMailNotifications.select(messages, myAddresses: ["james@home.example"])
         #expect(selected.map(\.messageID) == ["new"])
     }
 
@@ -75,7 +75,7 @@ final class NotificationStoreTests {
         var config = AppConfig()
         config.push.gcpProject = push ? "letterbox-personal" : nil
         config.accounts = [
-            AppConfig.Account(id: "personal", name: "Personal", gmail: "me@example.com", identities: [AppConfig.Identity(address: "me@example.com", name: "James", sendVia: "purelymail")]),
+            AppConfig.Account(id: "personal", name: "Personal", gmail: "me@example.com", identities: [AppConfig.Identity(address: "james@home.example", name: "James", sendVia: "purelymail")]),
             AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com", notifications: workNotifications),
         ]
         return config
@@ -96,7 +96,7 @@ final class NotificationStoreTests {
 
         server.add(FakeGmailServer.Message(id: "new1", labelIDs: ["INBOX", "UNREAD"], from: "Sam Lee <sam@example.net>", subject: "Coffee?", text: "Free at 10?"), to: "me@example.com")
         server.add(FakeGmailServer.Message(id: "readAlready", labelIDs: ["INBOX"], subject: "Read elsewhere"), to: "me@example.com")
-        server.add(FakeGmailServer.Message(id: "fromMe", labelIDs: ["INBOX", "UNREAD"], from: "James <me@example.com>", subject: "Note to self"), to: "me@example.com")
+        server.add(FakeGmailServer.Message(id: "fromMe", labelIDs: ["INBOX", "UNREAD"], from: "James <james@home.example>", subject: "Note to self"), to: "me@example.com")
         server.add(FakeGmailServer.Message(id: "sent", labelIDs: ["SENT"], subject: "Sent"), to: "me@example.com")
         server.add(FakeGmailServer.Message(id: "wNew", labelIDs: ["INBOX", "UNREAD"], subject: "Work news"), to: "work@example.com")
         store.syncAll()

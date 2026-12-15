@@ -21,10 +21,10 @@ notifications = true
 
   [[accounts.identities]]
   address = "me@example.com"
-  name = "James Brooks"
+  name = "Your Name"
   default = true
   catch_all_domain = "example.com"   # reply from whichever alias the mail came to
-  send_via = "purelymail"
+  send_via = "mailhost"
   save_to_sent = true
 
 [[accounts]]
@@ -35,11 +35,11 @@ notifications = true
 
   [[accounts.identities]]
   address = "me@company.example"
-  name = "James Brooks"
+  name = "Your Name"
   default = true
   send_via = "gmail"
 
-[smtp.purelymail]
+[smtp.mailhost]
 host = "smtp.mailhost.example"
 port = 465
 security = "tls"

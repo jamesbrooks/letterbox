@@ -19,18 +19,18 @@ struct ConfigParserTests {
         #expect(personal.gmail == "me@gmail.com")
         #expect(personal.notifications)
         #expect(personal.identities == [AppConfig.Identity(
-            address: "me@example.com", name: "James Brooks", isDefault: true,
-            catchAllDomain: "example.com", sendVia: "purelymail", saveToSent: true
+            address: "me@example.com", name: "Your Name", isDefault: true,
+            catchAllDomain: "example.com", sendVia: "mailhost", saveToSent: true
         )])
 
         let work = config.accounts[1]
         #expect(work.gmail == "me@company.example")
         #expect(work.identities == [AppConfig.Identity(
-            address: "me@company.example", name: "James Brooks", isDefault: true,
+            address: "me@company.example", name: "Your Name", isDefault: true,
             catchAllDomain: nil, sendVia: "gmail", saveToSent: false
         )])
 
-        #expect(config.smtp == ["purelymail": AppConfig.SMTPServer(
+        #expect(config.smtp == ["mailhost": AppConfig.SMTPServer(
             host: "smtp.mailhost.example", port: 465, security: "tls", username: "me@mailhost.example"
         )])
         #expect(config.compose.undoSendSeconds == 5)

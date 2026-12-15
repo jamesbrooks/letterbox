@@ -75,7 +75,7 @@ echo "==> Letterbox $version ($build)"
 # Checks first, so nothing is built when something only James can fix is missing.
 local_config=Config/Local.xcconfig
 [[ -f "$local_config" ]] || fail "$local_config is missing." \
-    "Copy Config/Local.xcconfig.example to $local_config and set GOOGLE_CLIENT_ID (see docs/setup/google-cloud.md)."
+    "Copy Config/Local.xcconfig.example to $local_config and set GOOGLE_CLIENT_ID (see SETUP.md)."
 client_id=$(sed -n 's/^ *GOOGLE_CLIENT_ID *= *\([^ ]*\) *$/\1/p' "$local_config" | tail -n 1)
 if [[ -z "$client_id" || "$client_id" == YOUR_CLIENT_ID* || "$client_id" != *.apps.googleusercontent.com ]]; then
     fail "GOOGLE_CLIENT_ID in $local_config is empty or still the placeholder." \
@@ -92,7 +92,7 @@ elif $local_only; then
     signing="Apple Development ($identity)"
 else
     identity=$(identity_for_team "Developer ID Application") || fail "no Developer ID Application certificate for team $TEAM in the keychain." \
-        "Xcode > Settings > Accounts > select the Apple ID > your team (Y5FXS63W8V) > Manage Certificates > + > Developer ID Application." \
+        "Xcode > Settings > Accounts > select the Apple ID > your team ($TEAM) > Manage Certificates > + > Developer ID Application." \
         "Only the team's Account Holder can create one; if the menu item is greyed out, create it at developer.apple.com/account/resources/certificates." \
         "Check with: security find-identity -v -p codesigning | grep 'Developer ID Application'" \
         "Without --notarize, the script builds for this Mac with the Apple Development identity."

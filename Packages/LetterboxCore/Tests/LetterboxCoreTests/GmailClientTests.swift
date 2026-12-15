@@ -34,7 +34,7 @@ struct GmailClientTests {
         let cached = CachedMessage(accountID: "personal", message: message)
         #expect(cached.fromName == "Priya Shah")
         #expect(cached.fromAddress == "priya@example.com")
-        #expect(cached.to.map(\.address) == ["me@example.com", "tom@example.com"])
+        #expect(cached.to.map(\.address) == ["james@home.example", "tom@example.com"])
         #expect(cached.subject == "Christmas lunch plans")
         #expect(cached.snippet == "Are you bringing the pavlova? It's \"tradition\" & all")
         #expect(cached.isUnread)

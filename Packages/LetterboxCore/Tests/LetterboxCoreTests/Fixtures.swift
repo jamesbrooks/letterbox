@@ -11,7 +11,7 @@ enum Fixtures {
         "filename": "",
         "headers": [
           {"name": "From", "value": "Priya Shah <priya@example.com>"},
-          {"name": "To", "value": "me@example.com, Tom <tom@example.com>"},
+          {"name": "To", "value": "james@home.example, Tom <tom@example.com>"},
           {"name": "Subject", "value": "Christmas lunch plans"},
           {"name": "Date", "value": "Sun, 14 Dec 2025 18:33:54 +1030"},
           {"name": "Message-ID", "value": "<CAF=abc@mail.gmail.com>"}

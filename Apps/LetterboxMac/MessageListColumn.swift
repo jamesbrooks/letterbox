@@ -85,7 +85,7 @@ struct MessageListColumn: View {
     @ViewBuilder private var content: some View {
         if let mail {
             if !mail.isConfigured {
-                EmptyState(title: "Not Connected to Google", detail: "Letterbox needs a Google OAuth client ID. Follow docs/setup/google-cloud.md, put the ID in Config/Local.xcconfig and rebuild.")
+                EmptyState(title: "Not Connected to Google", detail: "Letterbox needs a Google OAuth client ID. Follow SETUP.md, put the ID in Config/Local.xcconfig and rebuild.")
             } else if !mail.sections.isEmpty {
                 if let model {
                     MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, focusRequest: model.listFocusRequest, mail: mail, model: model)

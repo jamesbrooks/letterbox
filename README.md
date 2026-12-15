@@ -1,6 +1,6 @@
 # Letterbox
 
-![Letterbox showing a conversation in the unified inbox](docs/images/screenshot.png)
+![Letterbox showing a conversation in the unified inbox](.github/screenshot.png)
 
 A bespoke mail client for macOS. It shows two Gmail-backed accounts in one inbox and is set up through a TOML file.
 
@@ -26,7 +26,7 @@ mise exec -- xcodegen generate
 open Letterbox.xcodeproj                                  # run the LetterboxMac scheme
 ```
 
-The OAuth client ID comes from a Google Cloud project. [docs/setup/google-cloud.md](docs/setup/google-cloud.md) walks through creating one.
+The OAuth client ID comes from a Google Cloud project. [SETUP.md](SETUP.md) walks through creating one.
 
 Debug builds take a `--demo` argument, which runs the app against a fake Gmail server with made-up mail. Nothing touches a real mailbox.
 
@@ -100,7 +100,3 @@ Shortcuts use the names `archive`, `delete`, `flag`, `toggle_read`, `get_new_mai
 
 A theme is a flat list of colours. To make your own, copy one of the files in `themes/`, change the colours, and set `theme` to the new file's name.
 
-## More
-
-- [Design](docs/plans/2026-12-14-letterbox-design.md) and [decisions](docs/decisions.md)
-- [Status and setup checklist](docs/STATUS.md)
