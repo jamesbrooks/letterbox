@@ -1,0 +1,17 @@
+{
+  "name": "letterbox-relay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "types": "wrangler types --config wrangler.example.jsonc --strict-vars false",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.10.3",
+    "typescript": "6.0.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.171.0"
+  }
+}

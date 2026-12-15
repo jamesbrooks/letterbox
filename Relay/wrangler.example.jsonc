@@ -1,0 +1,21 @@
+// Copy to wrangler.jsonc (gitignored) and fill in the placeholders; see docs/setup/relay.md.
+{
+  "name": "letterbox-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "letterbox-relay", "database_id": "00000000-0000-0000-0000-000000000000" }
+  ],
+  "vars": {
+    "GOOGLE_CLIENT_ID": "example.apps.googleusercontent.com",
+    "PUBSUB_AUDIENCE": "https://letterbox-relay.example.workers.dev/pubsub",
+    "PUBSUB_SERVICE_ACCOUNT": "letterbox-relay-push@example-project.iam.gserviceaccount.com",
+    "APNS_TEAM_ID": "TEAMID1234",
+    "APNS_KEY_ID": "KEYID12345",
+    "APNS_TOPIC": "com.example.letterbox",
+    "ALERTS": "off"
+  }
+  // Secrets (wrangler secret put): GOOGLE_CLIENT_SECRET, APNS_KEY, TOKEN_KEY, REGISTER_SECRET
+}
