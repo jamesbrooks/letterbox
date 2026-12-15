@@ -20,7 +20,7 @@ public enum MailAction: Sendable, Equatable {
     }
 
     /// Whether the action can take a conversation out of the current list.
-    var removesFromList: Bool {
+    public var removesFromList: Bool {
         switch self {
         case .archive, .delete, .move, .deleteMessage: true
         default: false

@@ -122,6 +122,11 @@ final class AppModel {
     let mail: MailStore
     let reader: ReaderStore
     private(set) var theme = Theme.baseline
+    /// The last action, offered for undo at the bottom of the screen for a few seconds.
+    var toast: ActionToast?
+    /// The window's undo manager, which shake to undo also uses.
+    @ObservationIgnored weak var undoManager: UndoManager?
+    @ObservationIgnored var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var config: AppConfig?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []

@@ -273,7 +273,7 @@ public final class MailStore {
     }
 
     /// Syncs every account and returns once all of them, and any follow-up runs, have finished.
-    func syncAllAndWait() async {
+    public func syncAllAndWait() async {
         let schedulers = syncableAccountIDs.compactMap { scheduler(for: $0) }
         for scheduler in schedulers { await scheduler.request() }
         for scheduler in schedulers { await scheduler.waitUntilIdle() }
@@ -362,12 +362,43 @@ public final class MailStore {
 
     /// Flags the selection unless every conversation in it is already flagged, as Mail does.
     public var selectionIsFlagged: Bool {
-        let selected = selectedConversations
-        return !selected.isEmpty && selected.allSatisfy(\.isFlagged)
+        flagAction(for: listSelection.ordered(in: rowIDs)) == .unflag
     }
 
     public var selectionIsUnread: Bool {
-        selectedConversations.contains(where: \.isUnread)
+        readAction(for: listSelection.ordered(in: rowIDs)) == .markRead
+    }
+
+    /// Unflag when every one of these conversations is flagged, otherwise Flag.
+    public func flagAction(for ids: [String]) -> MailAction {
+        let conversations = ids.compactMap { conversationsByID[$0] }
+        return !conversations.isEmpty && conversations.allSatisfy(\.isFlagged) ? .unflag : .flag
+    }
+
+    /// Mark Read when any of these conversations is unread, otherwise Mark Unread.
+    public func readAction(for ids: [String]) -> MailAction {
+        ids.contains { conversationsByID[$0]?.isUnread == true } ? .markRead : .markUnread
+    }
+
+    /// The conversation that takes the place of `id` once it leaves the list.
+    public func nextConversation(after id: String) -> Conversation? {
+        ListSelection.next(afterRemoving: [id], in: rowIDs).flatMap { conversationsByID[$0] }
+    }
+
+    /// Registers a running action with `undoManager`; undoing registers the redo the same way, so both repeat.
+    public func registerUndo(_ step: Task<ActionReceipt?, Never>, name: String, with undoManager: UndoManager, after: @escaping @MainActor () -> Void = {}) {
+        undoManager.registerUndo(withTarget: self) { store in
+            MainActor.assumeIsolated {
+                let next = Task { @MainActor in
+                    guard let receipt = await step.value else { return nil as ActionReceipt? }
+                    let redo = await store.undo(receipt)
+                    after()
+                    return redo
+                }
+                store.registerUndo(next, name: name, with: undoManager, after: after)
+            }
+        }
+        undoManager.setActionName(name)
     }
 
     /// Applies an action to the selected conversations (or `ids`); returns what undo needs.
@@ -424,11 +455,11 @@ public final class MailStore {
     }
 
     public func toggleFlag() async -> ActionReceipt? {
-        await perform(selectionIsFlagged ? .unflag : .flag)
+        await perform(flagAction(for: listSelection.ordered(in: rowIDs)))
     }
 
     public func toggleRead() async -> ActionReceipt? {
-        await perform(selectionIsUnread ? .markRead : .markUnread)
+        await perform(readAction(for: listSelection.ordered(in: rowIDs)))
     }
 
     /// Where Move To can send a conversation of this account: Inbox and the account's own labels.
@@ -446,10 +477,10 @@ public final class MailStore {
         }
     }
 
-    public func move(to label: GmailLabel, accountID: String) async -> ActionReceipt? {
-        let ids = selectedConversations.filter { $0.accountID == accountID }.map(\.id)
+    public func move(to label: GmailLabel, accountID: String, ids: [String]? = nil) async -> ActionReceipt? {
+        let conversations = (ids ?? listSelection.ordered(in: rowIDs)).compactMap { conversationsByID[$0] }
         let source = moveSource == label.id ? nil : moveSource
-        return await perform(.move(to: label.id, from: source), on: ids)
+        return await perform(.move(to: label.id, from: source), on: conversations.filter { $0.accountID == accountID }.map(\.id))
     }
 
     private func focusChanged() {

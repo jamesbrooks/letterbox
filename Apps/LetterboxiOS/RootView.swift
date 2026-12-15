@@ -8,6 +8,7 @@ enum Route: Hashable {
 }
 
 struct RootView: View {
+    @Environment(\.undoManager) private var undoManager
     let app: AppState
     /// Opens on the unified Inbox with Mailboxes one step back, as iOS Mail does.
     @State private var path: [Route] = [.mailbox(.unified(.inbox))]
@@ -28,6 +29,10 @@ struct RootView: View {
                             }
                         }
                 }
+                .overlay(alignment: .bottom) { ActionToastView(model: model) }
+                .animation(.snappy, value: model.toast)
+                .onAppear { model.undoManager = undoManager }
+                .onChange(of: undoManager) { model.undoManager = undoManager }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }

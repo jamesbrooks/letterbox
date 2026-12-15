@@ -6,8 +6,15 @@ import WebKit
 /// Mail's conversation stack: every message as a card, bodies and web views only near the visible area.
 struct ConversationScreen: View {
     @Environment(\.theme) private var theme
+    @Environment(\.dismiss) private var dismiss
     let model: AppModel
-    let conversation: Conversation
+    /// The conversation on screen: the one opened, then the next one after each Archive, Delete or Move.
+    @State private var conversation: Conversation
+
+    init(model: AppModel, conversation: Conversation) {
+        self.model = model
+        _conversation = State(initialValue: conversation)
+    }
     @State private var visible: Set<String> = []
     @State private var position = ScrollPosition(idType: String.self)
     @State private var offset: CGFloat = 0
@@ -25,6 +32,7 @@ struct ConversationScreen: View {
                     .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
                     .padding(.top, 8)
                 Text(countLabel)
+                    .accessibilityIdentifier("open-\(conversation.id)")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(theme.color(.secondaryText))
                     .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
@@ -59,13 +67,60 @@ struct ConversationScreen: View {
             scroll(to: request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
-        .onAppear {
-            var selection = ListSelection()
-            selection.select(conversation.id)
-            model.mail.listSelection = selection
-            reader.show(conversation)
-        }
+        .onAppear { open(conversation) }
+        .onChange(of: conversation.id) { open(conversation) }
+        .toolbar { bottomBar }
         .quickLookPreview($preview)
+    }
+
+    private func open(_ conversation: Conversation) {
+        var selection = ListSelection()
+        selection.select(conversation.id)
+        model.mail.listSelection = selection
+        reader.show(conversation)
+    }
+
+    /// The conversation as the list has it now, so flag and read state stay current.
+    private var current: Conversation {
+        model.mail.conversation(id: conversation.id) ?? conversation
+    }
+
+    @ToolbarContentBuilder private var bottomBar: some ToolbarContent {
+        ToolbarItemGroup(placement: .bottomBar) {
+            Button("Archive", systemImage: "archivebox") { act(.archive) }
+                .accessibilityIdentifier("conversationArchive")
+            Spacer()
+            MoveMenu(model: model, ids: [conversation.id]) { advance() }
+            Spacer()
+            Button("Delete", systemImage: "trash") { act(.delete) }
+            Spacer()
+            let flagged = current.isFlagged
+            Button(flagged ? "Unflag" : "Flag", systemImage: flagged ? "flag.slash" : "flag") { act(flagged ? .unflag : .flag) }
+            Spacer()
+            Button("Mark as Unread", systemImage: "envelope.badge") { act(.markUnread) }
+                .disabled(current.isUnread)
+        }
+    }
+
+    /// Archive, Delete and Move open the next conversation in the list, as Mail does, or go back when none is left.
+    private func act(_ action: MailAction) {
+        let next = action.removesFromList ? model.mail.nextConversation(after: conversation.id) : nil
+        model.run(action, on: [conversation.id])
+        if action.removesFromList { show(next) }
+    }
+
+    private func advance() {
+        show(model.mail.nextConversation(after: conversation.id))
+    }
+
+    private func show(_ next: Conversation?) {
+        if let next {
+            visible = []
+            pinned = nil
+            conversation = next
+        } else {
+            dismiss()
+        }
     }
 
     private var isThread: Bool { reader.messages.count > 1 }

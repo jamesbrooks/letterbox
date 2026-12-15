@@ -91,16 +91,22 @@ public struct ListSelection: Equatable, Sendable {
             if let anchor, !present.contains(anchor) { self.anchor = focus }
             return
         }
-        let selectedIndexes = old.indices.filter { ids.contains(old[$0]) }
-        guard let last = selectedIndexes.last, let first = selectedIndexes.first else {
-            clear()
-            return
-        }
-        if let next = old[(last + 1)...].first(where: present.contains) ?? old[..<first].last(where: present.contains) {
+        if let next = Self.next(afterRemoving: ids, in: old, keeping: present) {
             select(next)
         } else {
             clear()
         }
+    }
+
+    /// The row that takes over when `removed` go: the first one left after the removed block, else the nearest before it.
+    public static func next(afterRemoving removed: Set<String>, in rows: [String]) -> String? {
+        next(afterRemoving: removed, in: rows, keeping: Set(rows).subtracting(removed))
+    }
+
+    private static func next(afterRemoving removed: Set<String>, in rows: [String], keeping present: Set<String>) -> String? {
+        let removedIndexes = rows.indices.filter { removed.contains(rows[$0]) }
+        guard let first = removedIndexes.first, let last = removedIndexes.last else { return nil }
+        return rows[(last + 1)...].first(where: present.contains) ?? rows[..<first].last(where: present.contains)
     }
 
     private func clamp(_ index: Int, _ rows: [String]) -> Int {

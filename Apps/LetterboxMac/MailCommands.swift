@@ -32,21 +32,11 @@ extension AppModel {
         run("Move") { await self.mail.move(to: label, accountID: accountID) }
     }
 
-    /// Undo must register its redo while it runs, so each step registers the next as a task that resolves later.
     private func register(_ step: Task<ActionReceipt?, Never>, name: String, after: @escaping @MainActor (AppModel) -> Void = { _ in }) {
         guard let undoManager else { return }
-        undoManager.registerUndo(withTarget: self) { model in
-            MainActor.assumeIsolated {
-                let next = Task { @MainActor in
-                    guard let receipt = await step.value else { return nil as ActionReceipt? }
-                    let redo = await model.mail.undo(receipt)
-                    after(model)
-                    return redo
-                }
-                model.register(next, name: name, after: after)
-            }
+        mail.registerUndo(step, name: name, with: undoManager) { [weak self] in
+            if let self { after(self) }
         }
-        undoManager.setActionName(name)
     }
 }
 

@@ -1,25 +1,38 @@
 import LetterboxCore
 import SwiftUI
 
-/// One mailbox's conversations in day groups, with Mail's rows.
+/// One mailbox's conversations in day groups, with Mail's rows, swipe to archive and Edit mode.
 struct MessageListView: View {
     @Environment(\.theme) private var theme
     let app: AppState
     let model: AppModel
     let selection: MailboxSelection
+    @State private var editMode = EditMode.inactive
+    @State private var selected: Set<String> = []
 
     private var mail: MailStore { model.mail }
+    private var isEditing: Bool { editMode.isEditing }
 
     var body: some View {
-        List {
+        List(selection: isEditing ? $selected : .constant([])) {
             ForEach(mail.sections) { section in
                 Section {
                     ForEach(section.rows, id: \.viewID) { row in
                         NavigationLink(value: Route.conversation(row.conversation)) {
                             MessageRow(row: row)
                         }
+                        .tag(row.id)
+                        .accessibilityIdentifier("row-\(row.id)")
                         .listRowBackground(theme.color(.list))
                         .listRowSeparatorTint(theme.color(.divider))
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button {
+                                model.run(.archive, on: [row.id])
+                            } label: {
+                                Label("Archive", systemImage: "archivebox")
+                            }
+                            .tint(.purple)
+                        }
                     }
                 } header: {
                     Text(section.group.title)
@@ -32,16 +45,84 @@ struct MessageListView: View {
         .scrollContentBackground(.hidden)
         .background(theme.color(.list))
         .accessibilityIdentifier("messageList")
+        .environment(\.editMode, $editMode)
+        .refreshable { await mail.syncAllAndWait() }
         .overlay { emptyState }
-        .navigationTitle(mail.selection == selection ? mail.mailboxTitle : "")
-        .navigationSubtitle(countLine)
+        .navigationTitle(title)
+        .navigationSubtitle(isEditing ? "" : countLine)
         .toolbarTitleDisplayMode(.inlineLarge)
+        .navigationBarBackButtonHidden(isEditing)
+        .toolbar { toolbar }
         .safeAreaInset(edge: .top) { Banners(app: app, mail: mail) }
+        .onChange(of: mail.rowIDs) { _, rows in
+            if !selected.isEmpty { selected.formIntersection(rows) }
+        }
         .onAppear {
             if mail.selection != selection { mail.selection = selection }
             mail.listSelection.clear()
             model.reader.show(nil)
         }
+        .onDisappear { endEditing() }
+    }
+
+    private var title: String {
+        guard mail.selection == selection else { return "" }
+        guard isEditing else { return mail.mailboxTitle }
+        return selected.isEmpty ? "Select Messages" : "\(selected.count) Selected"
+    }
+
+    /// The selection in list order, which the core's actions expect.
+    private var selectedIDs: [String] {
+        mail.rowIDs.filter(selected.contains)
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button(isEditing ? "Done" : "Edit") {
+                withAnimation { isEditing ? endEditing() : (editMode = .active) }
+            }
+            .fontWeight(isEditing ? .semibold : .regular)
+            .disabled(!isEditing && mail.rowIDs.isEmpty)
+            .accessibilityIdentifier("editButton")
+        }
+        if isEditing {
+            ToolbarItem(placement: .topBarLeading) {
+                if selected.count == mail.rowIDs.count && !selected.isEmpty {
+                    Button("Deselect All") { selected = [] }
+                } else {
+                    Button("Select All") { selected = Set(mail.rowIDs) }
+                }
+            }
+            ToolbarItemGroup(placement: .bottomBar) {
+                let ids = selectedIDs
+                Button("Archive", systemImage: "archivebox") { act(.archive) }
+                    .disabled(ids.isEmpty)
+                    .accessibilityIdentifier("bulkArchive")
+                Spacer()
+                MoveMenu(model: model, ids: ids) { endEditing() }
+                Spacer()
+                Button("Delete", systemImage: "trash") { act(.delete) }
+                    .disabled(ids.isEmpty)
+                Spacer()
+                let flag = mail.flagAction(for: ids)
+                Button(flag == .flag ? "Flag" : "Unflag", systemImage: flag == .flag ? "flag" : "flag.slash") { act(flag) }
+                    .disabled(ids.isEmpty)
+                Spacer()
+                let read = mail.readAction(for: ids)
+                Button(read == .markRead ? "Mark as Read" : "Mark as Unread", systemImage: read == .markRead ? "envelope.open" : "envelope.badge") { act(read) }
+                    .disabled(ids.isEmpty)
+            }
+        }
+    }
+
+    private func act(_ action: MailAction) {
+        model.run(action, on: selectedIDs)
+        endEditing()
+    }
+
+    private func endEditing() {
+        selected = []
+        editMode = .inactive
     }
 
     private var countLine: String {
@@ -49,6 +130,8 @@ struct MessageListView: View {
         var line = "\(mail.listCount) \(mail.listCount == 1 ? "message" : "messages"), \(mail.listUnread) unread"
         if mail.isOffline {
             line += mail.pendingActionCount > 0 ? " · Offline, \(mail.pendingActionCount) waiting" : " · Offline"
+        } else if mail.pendingActionCount > 0 {
+            line += " · \(mail.pendingActionCount) waiting"
         }
         return line
     }
@@ -65,6 +148,32 @@ struct MessageListView: View {
         } else {
             ContentUnavailableView("No Messages", systemImage: "tray")
         }
+    }
+}
+
+/// Move To: each account's Inbox and labels, for the conversations of that account in `ids`.
+struct MoveMenu: View {
+    let model: AppModel
+    let ids: [String]
+    var done: () -> Void = {}
+
+    var body: some View {
+        let accounts = Set(ids.compactMap { model.mail.conversation(id: $0)?.accountID })
+        Menu {
+            ForEach(model.mail.accounts.filter { accounts.contains($0.id) }) { account in
+                Section(accounts.count > 1 ? account.name : "") {
+                    ForEach(model.mail.moveTargets(accountID: account.id)) { label in
+                        Button(LabelNames.display(label)) {
+                            model.move(ids, to: label, accountID: account.id)
+                            done()
+                        }
+                    }
+                }
+            }
+        } label: {
+            Label("Move", systemImage: "folder")
+        }
+        .disabled(accounts.isEmpty)
     }
 }
 

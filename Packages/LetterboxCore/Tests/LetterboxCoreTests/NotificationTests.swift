@@ -167,5 +167,11 @@ final class NotificationStoreTests {
         #expect(agree(2))
         await store.perform(.markRead, on: ["personal/old1", "personal/old2"])
         #expect(await waitUntil { agree(0) })
+        await store.perform(.markUnread, on: ["personal/old2"])
+        #expect(await waitUntil { agree(1) })
+        let moved = await store.perform(.move(to: "Label_1", from: "INBOX"), on: ["personal/old2"])
+        #expect(await waitUntil { agree(0) })
+        _ = await store.undo(try #require(moved))
+        #expect(await waitUntil { agree(1) })
     }
 }

@@ -67,6 +67,16 @@ struct SelectionTests {
         #expect(selection.count == 6 && selection.focus == "c")
     }
 
+    @Test func theNextRowAfterRemovingIsBelowTheBlockElseAbove() {
+        #expect(ListSelection.next(afterRemoving: ["a"], in: rows) == "b")
+        #expect(ListSelection.next(afterRemoving: ["c"], in: rows) == "d")
+        #expect(ListSelection.next(afterRemoving: ["b", "c", "d"], in: rows) == "e")
+        #expect(ListSelection.next(afterRemoving: ["f"], in: rows) == "e")
+        #expect(ListSelection.next(afterRemoving: ["e", "f"], in: rows) == "d")
+        #expect(ListSelection.next(afterRemoving: Set(rows), in: rows) == nil)
+        #expect(ListSelection.next(afterRemoving: ["x"], in: rows) == nil)
+    }
+
     @Test func afterArchivingABlockTheNextRowIsSelected() {
         var middle = selection("b")
         middle.extend(by: 2, in: rows)
