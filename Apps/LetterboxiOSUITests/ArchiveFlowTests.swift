@@ -60,6 +60,18 @@ final class ArchiveFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["Edit"].waitForExistence(timeout: 3), "Edit mode didn't end")
     }
 
+    func testEditModeDeleteAsksFirst() {
+        let id = rows()[0].identifier
+        app.buttons["editButton"].tap()
+        row(id).tap()
+        app.buttons["bulkDelete"].tap()
+        let confirm = app.buttons["Delete"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3), "no confirmation")
+        XCTAssertTrue(row(id).exists, "the row went before confirming")
+        confirm.tap()
+        XCTAssertTrue(waitForGone(row(id)), "the deleted row stayed")
+    }
+
     func testArchiveInAConversationOpensTheNextOne() {
         let current = rows()
         let firstID = current[0].identifier

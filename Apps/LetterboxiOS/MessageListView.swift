@@ -9,6 +9,8 @@ struct MessageListView: View {
     let selection: MailboxSelection
     @State private var editMode = EditMode.inactive
     @State private var selected: Set<String> = []
+    @State private var leaving: Set<String> = []
+    @State private var confirmDelete = false
 
     private var mail: MailStore { model.mail }
     private var isEditing: Bool { editMode.isEditing }
@@ -23,10 +25,11 @@ struct MessageListView: View {
                         }
                         .tag(row.id)
                         .accessibilityIdentifier("row-\(row.id)")
-                        .listRowBackground(theme.color(.list))
+                        .listRowBackground(theme.color(.list).overlay(isEditing && selected.contains(row.id) ? Color(.systemFill) : .clear))
                         .listRowSeparatorTint(theme.color(.divider))
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button {
+                                leaving = [row.id]
                                 model.run(.archive, on: [row.id])
                             } label: {
                                 Label("Archive", systemImage: "archivebox")
@@ -50,6 +53,7 @@ struct MessageListView: View {
             }
         }
         .listStyle(.plain)
+        .animation(leaving.isEmpty ? nil : .default, value: mail.rowIDs)
         .scrollContentBackground(.hidden)
         .background(theme.color(.list))
         .accessibilityIdentifier("messageList")
@@ -64,13 +68,17 @@ struct MessageListView: View {
         .safeAreaInset(edge: .top) { Banners(app: app, mail: mail) }
         .onChange(of: mail.rowIDs) { _, rows in
             if !selected.isEmpty { selected.formIntersection(rows) }
+            if !leaving.isEmpty, !rows.contains(where: leaving.contains) { leaving = [] }
         }
         .onAppear {
             if mail.selection != selection { mail.selection = selection }
             mail.listSelection.clear()
             model.reader.show(nil)
         }
-        .onDisappear { endEditing() }
+        .onDisappear {
+            endEditing()
+            leaving = []
+        }
     }
 
     private var title: String {
@@ -102,28 +110,28 @@ struct MessageListView: View {
                 }
             }
             ToolbarItemGroup(placement: .bottomBar) {
-                let ids = selectedIDs
+                Button("Delete", systemImage: "trash") { confirmDelete = true }
+                    .disabled(selected.isEmpty)
+                    .accessibilityIdentifier("bulkDelete")
+                    .confirmationDialog(deleteTitle, isPresented: $confirmDelete, titleVisibility: .visible) {
+                        Button("Delete", role: .destructive) { act(.delete) }
+                    } message: {
+                        Text("They'll go to the Bin.")
+                    }
+                Spacer()
                 Button("Archive", systemImage: "archivebox") { act(.archive) }
-                    .disabled(ids.isEmpty)
+                    .disabled(selected.isEmpty)
                     .accessibilityIdentifier("bulkArchive")
-                Spacer()
-                MoveMenu(model: model, ids: ids) { endEditing() }
-                Spacer()
-                Button("Delete", systemImage: "trash") { act(.delete) }
-                    .disabled(ids.isEmpty)
-                Spacer()
-                let flag = mail.flagAction(for: ids)
-                Button(flag == .flag ? "Flag" : "Unflag", systemImage: flag == .flag ? "flag" : "flag.slash") { act(flag) }
-                    .disabled(ids.isEmpty)
-                Spacer()
-                let read = mail.readAction(for: ids)
-                Button(read == .markRead ? "Mark as Read" : "Mark as Unread", systemImage: read == .markRead ? "envelope.open" : "envelope.badge") { act(read) }
-                    .disabled(ids.isEmpty)
             }
         }
     }
 
+    private var deleteTitle: String {
+        selected.count == 1 ? "Delete 1 Conversation?" : "Delete \(selected.count) Conversations?"
+    }
+
     private func act(_ action: MailAction) {
+        leaving = selected
         model.run(action, on: selectedIDs)
         endEditing()
     }
