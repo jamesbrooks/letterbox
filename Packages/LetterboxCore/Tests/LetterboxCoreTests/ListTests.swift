@@ -200,6 +200,7 @@ struct SanitizerTests {
             #expect(rendered.html.contains("html{background:rgba(255, 255, 255, 1.0)}"))
             #expect(rendered.html.contains(#"<meta name="color-scheme" content="light">"#))
             #expect(!rendered.html.contains("background:transparent"))
+            #expect(rendered.html.contains("padding:16px;box-sizing:border-box"), "a full-width body with padding would overflow and trip the table fit")
         }
     }
 

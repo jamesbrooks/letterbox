@@ -279,7 +279,7 @@ public enum BodyRenderer {
     static func wrap(_ body: String, allowRemote: Bool, styled: Bool, palette: ReaderPalette, extraHead: String) -> String {
         let base: String
         if styled {
-            base = "html{background:\(palette.card)}body{margin:0;padding:16px;font:14px -apple-system,BlinkMacSystemFont,sans-serif;color:#1d1d1f;background:\(palette.card);overflow-wrap:break-word}a{color:#0a66d8}"
+            base = "html{background:\(palette.card)}body{margin:0;padding:16px;box-sizing:border-box;font:14px -apple-system,BlinkMacSystemFont,sans-serif;color:#1d1d1f;background:\(palette.card);overflow-wrap:break-word}a{color:#0a66d8}"
         } else {
             base = "html,body{background:transparent}body{margin:0;padding:0;font:14px/1.55 -apple-system,BlinkMacSystemFont,sans-serif;color:\(palette.text);overflow-wrap:break-word}a{color:\(palette.accent)}.lb-quote{color:\(palette.secondaryText)}blockquote{border-left-color:\(palette.secondaryText)!important;color:\(palette.secondaryText)}"
         }
