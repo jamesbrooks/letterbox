@@ -135,7 +135,7 @@ struct MessageListView: View {
 
     private var countLine: String {
         guard mail.selection == selection else { return "" }
-        var line = "\(mail.listCount) \(mail.listCount == 1 ? "message" : "messages"), \(mail.listUnread) unread"
+        var line = "\(mail.listTotal.formatted()) \(mail.listTotal == 1 ? "message" : "messages"), \(mail.listUnread.formatted()) unread"
         if mail.isOffline {
             line += mail.pendingActionCount > 0 ? " · Offline, \(mail.pendingActionCount) waiting" : " · Offline"
         } else if mail.pendingActionCount > 0 {

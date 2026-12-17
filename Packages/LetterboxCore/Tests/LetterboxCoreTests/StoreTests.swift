@@ -155,8 +155,8 @@ struct StoreTests {
         #expect(store.unreadCount(labelID: "INBOX", accountID: "work") == nil)
         #expect(store.unreadCount(.inbox) == 0, "label counts never reach the Inbox badge")
         try services.cache.replaceLabels(FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "PRs")], for: "work")
-        let kept = try await services.cache.writer.read { try MailCache.labelUnread($0, accountIDs: ["work"]) }
-        #expect(kept == ["work": ["Label_9": 1]])
+        let kept = try await services.cache.writer.read { try MailCache.labelCounts($0, accountIDs: ["work"]) }
+        #expect(kept == ["work": ["Label_9": LabelCount(unread: 1, total: 1)]])
 
         let single = AppConfig.Folder(name: "Mine", labels: [AppConfig.LabelReference(accountID: "work", name: "PRs")])
         #expect(single.selection(in: store.accounts) == .label("work", GmailLabel(id: "Label_9", name: "PRs")))

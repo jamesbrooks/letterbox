@@ -100,8 +100,8 @@ public final class MailStore {
     public private(set) var listCount = 0
     /// Unread conversations in each account's Inbox: the one number the sidebar, list header and Dock badge show.
     public private(set) var inboxUnread: [String: Int] = [:]
-    /// Unread conversations in each user label, by account then label id, as Gmail last counted them.
-    public private(set) var labelUnread: [String: [String: Int]] = [:]
+    /// Conversations in each user label, by account then label id, as Gmail last counted them.
+    public private(set) var labelCounts: [String: [String: LabelCount]] = [:]
     private var localListUnread = 0
     public private(set) var isOffline = false
     public private(set) var isLoadingList = false
@@ -263,14 +263,14 @@ public final class MailStore {
     private func observeUnread(_ services: MailServices, ids: [String]) {
         unreadObservation?.cancel()
         let observation = ValueObservation.tracking { db in
-            (Dictionary(uniqueKeysWithValues: try ids.map { ($0, try MailCache.inboxUnread(db, accountID: $0)) }), try MailCache.labelUnread(db, accountIDs: ids))
+            (Dictionary(uniqueKeysWithValues: try ids.map { ($0, try MailCache.inboxUnread(db, accountID: $0)) }), try MailCache.labelCounts(db, accountIDs: ids))
         }
         unreadObservation = Task { [weak self] in
             do {
                 for try await (inbox, labels) in observation.values(in: services.cache.writer) {
                     guard let self else { return }
                     if inbox != self.inboxUnread { self.inboxUnread = inbox }
-                    if labels != self.labelUnread { self.labelUnread = labels }
+                    if labels != self.labelCounts { self.labelCounts = labels }
                 }
             } catch {
                 Log.sync.error("Unread count observation stopped: \(error.localizedDescription, privacy: .public)")
@@ -663,7 +663,7 @@ public final class MailStore {
 
     /// A user label's unread conversations; nil for labels Letterbox doesn't count.
     public func unreadCount(labelID: String, accountID: String) -> Int? {
-        labelUnread[accountID]?[labelID]
+        labelCounts[accountID]?[labelID]?.unread
     }
 
     /// A config folder's unread conversations: the sum of its labels' counts.
@@ -683,11 +683,25 @@ public final class MailStore {
 
     /// The header's unread figure: the Inbox count for Inbox views, otherwise the list's own.
     public var listUnread: Int {
-        switch selection {
+        if search == nil, let count = liveLabelCount { return count.unread }
+        return switch selection {
         case .unified(.inbox): inboxUnreadTotal
         case .account(let id, .inbox): inboxUnread[id] ?? 0
         default: localListUnread
         }
+    }
+
+    /// The header's conversation count: Gmail's total for a label or folder, which only loads a page at a time; otherwise the list's own.
+    public var listTotal: Int {
+        if search == nil, let count = liveLabelCount { return count.total }
+        return listCount
+    }
+
+    /// Gmail's counts summed over the live labels, once every one of them has been counted.
+    private var liveLabelCount: LabelCount? {
+        let counts = liveLabels.map { labelCounts[$0.accountID]?[$0.label.id] }
+        guard !counts.isEmpty, !counts.contains(where: { $0 == nil }) else { return nil }
+        return counts.compactMap { $0 }.reduce(LabelCount(unread: 0, total: 0)) { LabelCount(unread: $0.unread + $1.unread, total: $0.total + $1.total) }
     }
 
     public func count(_ mailbox: Mailbox, accountID: String? = nil) -> Int {

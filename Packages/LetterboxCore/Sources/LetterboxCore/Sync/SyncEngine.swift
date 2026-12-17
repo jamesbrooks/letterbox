@@ -63,7 +63,7 @@ public actor SyncEngine {
     public func refreshLabelCounts() async throws {
         for label in try cache.labels(for: accountID) where label.type == "user" {
             guard let counts = try? await client.labelCounts(id: label.id) else { continue }
-            try cache.setLabelUnread(counts.threadsUnread ?? 0, labelID: label.id, for: accountID)
+            try cache.setLabelCount(LabelCount(unread: counts.threadsUnread ?? 0, total: counts.threadsTotal ?? 0), labelID: label.id, for: accountID)
         }
     }
 

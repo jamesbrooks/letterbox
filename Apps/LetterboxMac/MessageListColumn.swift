@@ -79,7 +79,7 @@ struct MessageListColumn: View {
             default: return results
             }
         }
-        return "\(mail.listCount) \(mail.listCount == 1 ? "message" : "messages"), \(mail.listUnread) unread"
+        return "\(mail.listTotal.formatted()) \(mail.listTotal == 1 ? "message" : "messages"), \(mail.listUnread.formatted()) unread"
     }
 
     @ViewBuilder private var content: some View {
