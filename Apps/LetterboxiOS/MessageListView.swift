@@ -40,6 +40,14 @@ struct MessageListView: View {
                         .foregroundStyle(theme.color(.groupLabel))
                 }
             }
+            if mail.canLoadMore, mail.selection == selection {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(theme.color(.list))
+                    .listRowSeparator(.hidden)
+                    .onAppear { mail.loadMore() }
+                    .id(mail.listCount)
+            }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)

@@ -97,8 +97,17 @@ struct MessageTable: NSViewRepresentable {
         func observeScrolling(_ scroll: NSScrollView) {
             scroll.contentView.postsBoundsChangedNotifications = true
             scrollObserver = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updatePinnedHeader() }
+                MainActor.assumeIsolated {
+                    self?.updatePinnedHeader()
+                    self?.loadMoreNearEnd()
+                }
             }
+        }
+
+        /// Asks for the next page of a label or folder once the last rows come into view.
+        private func loadMoreNearEnd() {
+            guard let table, parent.mail.canLoadMore, table.rows(in: table.visibleRect).upperBound >= items.count - 5 else { return }
+            parent.mail.loadMore()
         }
 
         private func updatePinnedHeader() {
@@ -191,6 +200,7 @@ struct MessageTable: NSViewRepresentable {
                 if focusChanged, let row = index(of: selection.focus) { reveal(row) }
                 pinnedTitle = nil
                 updatePinnedHeader()
+                loadMoreNearEnd()
             } else if selection != parent.selection {
                 let focusChanged = selection.focus != parent.selection.focus
                 selection = parent.selection

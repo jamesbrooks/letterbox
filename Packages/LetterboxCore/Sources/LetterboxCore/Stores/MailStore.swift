@@ -105,6 +105,10 @@ public final class MailStore {
     private var localListUnread = 0
     public private(set) var isOffline = false
     public private(set) var isLoadingList = false
+    /// Fetching the next page of a label or folder as the list reaches its end.
+    public private(set) var isLoadingMore = false
+    /// Where Gmail's next page starts for each live label that has more.
+    private var labelTokens: [AccountLabel: String] = [:]
     public private(set) var hasLoadedCache = false
     public private(set) var snapshot = MailSnapshot.empty
     public var selection: MailboxSelection = .unified(.inbox) {
@@ -697,31 +701,73 @@ public final class MailStore {
         }
         labelTask?.cancel()
         labelMessages = []
+        labelTokens = [:]
+        isLoadingMore = false
         listSelection.clear()
         keepVisible = []
-        if !liveLabels.isEmpty, let services {
+        if !liveLabels.isEmpty, services != nil {
             sections = []
             isLoadingList = true
-            let fetches = liveLabels.map { (services.service(for: $0.accountID, limit: config.sync.recentMessages).engine, $0.label.id) }
-            labelTask = Task { [weak self] in
-                let messages = await withTaskGroup(of: [CachedMessage].self) { group in
-                    for (engine, labelID) in fetches { group.addTask { (try? await engine.fetchLabel(labelID)) ?? [] } }
-                    var all: [CachedMessage] = []
-                    var seen = Set<String>()
-                    for await messages in group {
-                        all += messages.filter { seen.insert("\($0.accountID)/\($0.messageID)").inserted }
-                    }
-                    return all
-                }
-                guard let self, !Task.isCancelled else { return }
-                self.labelMessages = messages
-                self.isLoadingList = false
-                self.rebuildList()
-            }
+            fetchPages(of: liveLabels)
             return
         }
         isLoadingList = false
         rebuildList()
+    }
+
+    /// Whether a label or folder has older conversations Gmail hasn't sent yet.
+    public var canLoadMore: Bool { search == nil && !labelTokens.isEmpty }
+
+    /// Fetches the next page of the labels holding the list back; the list calls this as it nears its end.
+    public func loadMore() {
+        guard canLoadMore, !isLoadingList, !isLoadingMore else { return }
+        let (_, frontier, oldest) = liveConversations()
+        let behind = labelTokens.keys.filter { label in
+            guard let date = oldest[label], let frontier else { return true }
+            return date >= frontier
+        }
+        guard !behind.isEmpty else { return }
+        isLoadingMore = true
+        fetchPages(of: behind)
+    }
+
+    private func fetchPages(of labels: [AccountLabel]) {
+        guard let services else { return }
+        let fetches = labels.map { ($0, services.service(for: $0.accountID, limit: config.sync.recentMessages).engine, labelTokens[$0]) }
+        labelTask = Task { [weak self] in
+            let pages = await withTaskGroup(of: (AccountLabel, [CachedMessage], String?)?.self) { group in
+                for (label, engine, token) in fetches {
+                    group.addTask { (try? await engine.fetchLabelPage(label.label.id, pageToken: token)).map { (label, $0.messages, $0.nextPageToken) } }
+                }
+                var all: [(AccountLabel, [CachedMessage], String?)] = []
+                for await page in group { if let page { all.append(page) } }
+                return all
+            }
+            guard let self, !Task.isCancelled else { return }
+            var seen = Set(self.labelMessages.map { "\($0.accountID)/\($0.messageID)" })
+            for (label, messages, token) in pages {
+                self.labelMessages += messages.filter { seen.insert("\($0.accountID)/\($0.messageID)").inserted }
+                self.labelTokens[label] = token
+            }
+            self.isLoadingList = false
+            self.isLoadingMore = false
+            self.rebuildList()
+        }
+    }
+
+    /// The live labels' conversations newest first, cut at the frontier: the newest of the oldest dates among labels with more to fetch, so a later page never lands above rows already shown.
+    private func liveConversations() -> (conversations: [Conversation], frontier: Date?, oldest: [AccountLabel: Date]) {
+        var seen = Set<String>()
+        var oldest: [AccountLabel: Date] = [:]
+        var all: [Conversation] = []
+        for label in liveLabels {
+            let list = Conversation.build(from: labelMessages, labelID: label.label.id, accountIDs: [label.accountID])
+            oldest[label] = list.map(\.date).min()
+            all += list.filter { seen.insert($0.id).inserted }
+        }
+        let frontier = labelTokens.keys.compactMap { oldest[$0] }.max()
+        let shown = all.filter { conversation in frontier.map { conversation.date >= $0 } ?? true }
+        return (shown.sorted { $0.date > $1.date }, frontier, oldest)
     }
 
     func rebuildList() {
@@ -734,13 +780,7 @@ public final class MailStore {
             switch selection {
             case .unified(let mailbox): conversations = snapshot.conversations(mailbox, accountID: nil)
             case .account(let id, let mailbox): conversations = snapshot.conversations(mailbox, accountID: id)
-            case .label(_, let label): conversations = Conversation.build(from: labelMessages, labelID: label.id)
-            case .folder(_, let labels):
-                var seen = Set<String>()
-                conversations = labels
-                    .flatMap { Conversation.build(from: labelMessages, labelID: $0.label.id, accountIDs: [$0.accountID]) }
-                    .filter { seen.insert($0.id).inserted }
-                    .sorted { $0.date > $1.date }
+            case .label, .folder: conversations = liveConversations().conversations
             }
         }
         let visible = { (list: [Conversation]) in

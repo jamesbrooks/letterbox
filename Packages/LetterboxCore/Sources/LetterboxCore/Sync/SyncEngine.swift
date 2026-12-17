@@ -209,8 +209,13 @@ public actor SyncEngine {
 extension SyncEngine {
     /// Newest threads for a label outside the cached window (user labels, Spam, Bin); not stored.
     public func fetchLabel(_ labelID: String, maxThreads: Int = 50) async throws -> [CachedMessage] {
-        let list = try await client.threads(labelIDs: [labelID], maxResults: maxThreads)
+        try await fetchLabelPage(labelID, maxThreads: maxThreads).messages
+    }
+
+    /// One page of a label's threads, newest first, with the token for the next page; nil once the label has run out.
+    public func fetchLabelPage(_ labelID: String, pageToken: String? = nil, maxThreads: Int = 50) async throws -> (messages: [CachedMessage], nextPageToken: String?) {
+        let list = try await client.threads(labelIDs: [labelID], pageToken: pageToken, maxResults: maxThreads)
         let threads = try await fetchThreads((list.threads ?? []).map(\.id))
-        return threads.flatMap { thread in (thread.messages ?? []).map { CachedMessage(accountID: accountID, message: $0) } }
+        return (threads.flatMap { thread in (thread.messages ?? []).map { CachedMessage(accountID: accountID, message: $0) } }, list.nextPageToken)
     }
 }
