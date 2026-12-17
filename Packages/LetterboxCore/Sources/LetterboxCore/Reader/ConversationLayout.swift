@@ -31,4 +31,16 @@ public enum ConversationLayout {
         if let firstUnreadID, let unread = chronological.first(where: { $0.messageID == firstUnreadID }) { return unread }
         return chronological.last
     }
+
+    /// Cards that hold a web view: those on screen plus one either side, or the target while none has reported yet.
+    public static func live(ids: [String], visible: Set<String>, target: String?) -> Set<String> {
+        var result = Set<String>()
+        for (index, id) in ids.enumerated() where visible.contains(id) {
+            result.insert(id)
+            if index > 0 { result.insert(ids[index - 1]) }
+            if index + 1 < ids.count { result.insert(ids[index + 1]) }
+        }
+        if result.isEmpty, let target, ids.contains(target) { result.insert(target) }
+        return result
+    }
 }

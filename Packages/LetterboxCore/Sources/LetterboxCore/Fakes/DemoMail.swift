@@ -158,6 +158,22 @@ public enum DemoMail {
             add("vuln", thread: "vuln", from: "Ravi Kim <ravi@studio.example>", subject: "Critical, actively exploited runtime vulnerability", minutesAgo: day + 100, text: "Services not on the old runtime are unaffected; patching the rest tonight.")
             add("vuln2", thread: "vuln", labels: ["INBOX", "STARRED"], from: "Pat Ng <pat@studio.example>", subject: "Re: Critical, actively exploited runtime vulnerability", minutesAgo: day + 40, text: "Patched staging. Production after the 10pm window.")
             add("timesheet", labels: ["INBOX", "Label_1"], from: "Timesheets <noreply@timesheets.example>", subject: "Your timesheet for last week is due", minutesAgo: 16 * day, text: "Submit by Monday to keep invoicing on track.")
+            let notes = ["The staging DNS record now points at the new load balancer.", "Could you confirm the TTL before we switch production?",
+                         "Certificates are issued for both hostnames.", "We're in a change freeze until Monday, so production waits.",
+                         "Health checks are green on the new targets.", "Please send the exact record values again; the last ones were cut off."]
+            var bodies: [String] = []
+            for number in 0 ..< 100 {
+                let fromDana = number % 2 == 0
+                let name = fromDana ? "Dana Cole" : "James Brooks"
+                let body = "<p>Hi \(fromDana ? "James" : "Dana"),</p>" + (0 ... number % 3).map { "<p>\(notes[($0 + number) % notes.count])</p>" }.joined()
+                    + "<p>Thanks,<br>\(name)</p><p style=\"color:#7f7f7f;font-size:12px\">\(name) | Message \(number + 1)</p>"
+                let quoted = bodies.suffix(number % 9).reversed().map { "<p style=\"background:#c6efce;padding:6px\">Earlier message:</p><blockquote>\($0)</blockquote>" }.joined()
+                add("dns\(number)", thread: "dns", labels: fromDana ? (number >= 98 ? ["INBOX", "UNREAD"] : ["INBOX"]) : ["SENT"],
+                    from: fromDana ? "Dana Cole <dana@client.example>" : mine, to: fromDana ? nil : "Dana Cole <dana@client.example>",
+                    subject: number == 0 ? "Staging DNS update" : "Re: Staging DNS update", minutesAgo: Double(100 - number) * 60 + 5,
+                    html: "<div class=\"WordSection1\">\(body)\(quoted)</div>")
+                bodies.append(body)
+            }
         }
 
         let senders = index == 0

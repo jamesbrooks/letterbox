@@ -57,6 +57,14 @@ struct ConversationViewTests {
         #expect(ConversationLayout.visible(read + [draft], opened: read[2]).map(\.messageID) == ["a", "b", "c"])
     }
 
+    @Test func liveCardsAreTheVisibleOnesAndTheirNeighbours() {
+        let ids = ["a", "b", "c", "d", "e"]
+        #expect(ConversationLayout.live(ids: ids, visible: ["c"], target: "e") == ["b", "c", "d"])
+        #expect(ConversationLayout.live(ids: ids, visible: [], target: "e") == ["e"])
+        #expect(ConversationLayout.live(ids: ids, visible: ["other-thread"], target: "a") == ["a"])
+        #expect(ConversationLayout.live(ids: ids, visible: [], target: "other-thread").isEmpty)
+    }
+
     @Test func presentationDefaultsToTheMailStack() throws {
         let messages = [message("a", minutes: 1)]
         let conversation = try #require(Conversation.build(from: messages, labelID: "INBOX").first)

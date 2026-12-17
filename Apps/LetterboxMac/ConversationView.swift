@@ -3,7 +3,15 @@ import LetterboxCore
 import SwiftUI
 import WebKit
 
-/// Mail's conversation stack: every message as a card, bodies and web views only near the visible area.
+/// Scroll geometry read when revealing a find match or keeping place; not observed, so scrolling doesn't rebuild the cards.
+@MainActor
+final class ConversationGeometry {
+    var offset: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+    var bodyFrames: [String: CGRect] = [:]
+}
+
+/// Mail's conversation stack in a plain `VStack` (a lazy one's size guesses looped on tall cards); web views only near the visible area.
 struct ConversationView: View {
     @Environment(\.theme) private var theme
     let reader: ReaderStore
@@ -11,11 +19,9 @@ struct ConversationView: View {
     @State private var visible: Set<String> = []
     @State private var hovered: String?
     @State private var position = ScrollPosition(idType: String.self)
-    @State private var offset: CGFloat = 0
     /// The card a thread opened at, held in place while heights settle until the reader scrolls.
     @State private var pinned: String?
-    @State private var bodyFrames: [String: CGRect] = [:]
-    @State private var viewportHeight: CGFloat = 0
+    @State private var geometry = ConversationGeometry()
     nonisolated static let space = "conversation"
 
     var body: some View {
@@ -26,13 +32,14 @@ struct ConversationView: View {
 
     private var stack: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: isThread ? 10 : 16) {
+            VStack(alignment: .leading, spacing: isThread ? 10 : 16) {
                 Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(theme.color(.secondaryText))
                     .padding(.leading, MessageCard.singleInset)
                     .padding(.top, 18)
                     .id("header")
+                let live = live
                 ForEach(reader.messages, id: \.messageID) { message in
                     MessageCard(
                         message: message,
@@ -42,7 +49,7 @@ struct ConversationView: View {
                         isLive: live.contains(message.messageID),
                         isFocused: isThread && reader.focusedID == message.messageID,
                         showsActions: hovered == message.messageID || (hovered == nil && reader.focusedID == message.messageID),
-                        onBodyFrame: { bodyFrames[message.messageID] = $0 }
+                        geometry: geometry
                     )
                     .id(message.messageID)
                     .onScrollVisibilityChange(threshold: 0.01) { isVisible in
@@ -62,27 +69,24 @@ struct ConversationView: View {
         .accessibilityIdentifier("reader")
         .accessibilityLabel(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
         .clipped()
-        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in offset = y }
-        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in viewportHeight = height }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { [geometry] _, y in geometry.offset = y }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { [geometry] _, height in geometry.viewportHeight = height }
         .task(id: model?.find.reveal) { await reveal() }
         .onChange(of: loadedCount) { _, _ in model?.find.refresh(jumpToFirst: false) }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting || phase == .decelerating { pinned = nil }
         }
         .task(id: reader.scrollRequest) {
-            guard let request = reader.scrollRequest else { return }
-            visible = []
+            guard let request = reader.scrollRequest, contains(request.messageID) else { return }
             pinned = request.messageID
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
             scroll(to: request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
-        .onChange(of: reader.conversation?.id) { _, _ in
-            hovered = nil
-            model?.find.close()
-        }
     }
+
+    private func contains(_ id: String) -> Bool { reader.messages.contains { $0.messageID == id } }
 
     private var isThread: Bool { reader.messages.count > 1 }
 
@@ -90,14 +94,15 @@ struct ConversationView: View {
 
     /// Brings the current find match into view: its card first if it's off screen, then the match itself.
     private func reveal() async {
-        guard let find = model?.find, let match = find.reveal?.match else { return }
+        guard let find = model?.find, let match = find.reveal?.match, contains(match.messageID) else { return }
         pinned = nil
         let id = match.messageID
-        if bodyFrames[id] == nil || !live.contains(id) { scroll(to: id) }
+        if geometry.bodyFrames[id] == nil || !live.contains(id) { scroll(to: id) }
         for _ in 0 ..< 40 {
-            if let frame = bodyFrames[id], let y = await find.offset(of: match, bodyHeight: frame.height) {
+            if let frame = geometry.bodyFrames[id], let y = await find.offset(of: match, bodyHeight: frame.height) {
                 guard !Task.isCancelled else { return }
                 let target = frame.minY + y
+                let offset = geometry.offset, viewportHeight = geometry.viewportHeight
                 if target < offset + 40 || target > offset + viewportHeight - 60 {
                     position.scrollTo(y: max(0, target - viewportHeight / 3))
                 }
@@ -130,19 +135,13 @@ struct ConversationView: View {
             guard let height = new[id], height != old[id] else { continue }
             delta += height - (old[id] ?? MessageCard.estimatedHeight)
         }
-        if abs(delta) >= 1 { position.scrollTo(y: offset + delta) }
+        if abs(delta) >= 1 { position.scrollTo(y: geometry.offset + delta) }
     }
 
     /// Cards that hold a web view: those on screen plus one either side, so scrolling never meets an empty card.
     private var live: Set<String> {
-        let ids = reader.messages.map(\.messageID)
-        var result = visible
-        for (index, id) in ids.enumerated() where visible.contains(id) {
-            if index > 0 { result.insert(ids[index - 1]) }
-            if index + 1 < ids.count { result.insert(ids[index + 1]) }
-        }
-        if visible.isEmpty, let target = reader.scrollRequest?.messageID ?? reader.focusedID { result.insert(target) }
-        return result
+        let request = reader.scrollRequest.map(\.messageID).flatMap { contains($0) ? $0 : nil }
+        return ConversationLayout.live(ids: reader.messages.map(\.messageID), visible: visible, target: request ?? reader.focusedID)
     }
 }
 
@@ -156,7 +155,7 @@ private struct MessageCard: View {
     let isLive: Bool
     let isFocused: Bool
     let showsActions: Bool
-    let onBodyFrame: (CGRect) -> Void
+    let geometry: ConversationGeometry
     @State private var showsDetails = false
     static let estimatedHeight = 120.0
     static let edge: CGFloat = 8
@@ -179,7 +178,7 @@ private struct MessageCard: View {
                     .padding(.top, 12)
             }
             content(body)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ConversationView.space)) } action: { onBodyFrame($0) }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ConversationView.space)) } action: { [geometry, id = message.messageID] in geometry.bodyFrames[id] = $0 }
                 .padding(.top, 12)
             if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
                 AttachmentStrip(attachments: attachments, message: message, reader: reader)
@@ -197,7 +196,7 @@ private struct MessageCard: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { reader.focus(message) })
-        .onAppear { reader.requestBody(message) }
+        .onChange(of: isLive, initial: true) { _, live in if live { reader.requestBody(message) } }
     }
 
     private var divider: some View {
@@ -254,8 +253,12 @@ private struct MessageCard: View {
                 Text("Couldn't load this message").fontWeight(.semibold)
                 Text(error).foregroundStyle(theme.color(.secondaryText))
             }
-        case .loading, nil:
+        case .loading:
             ProgressView().controlSize(.small)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+        case nil:
+            Color.clear
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
         }

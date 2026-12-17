@@ -59,8 +59,7 @@ struct ConversationScreen: View {
             if phase == .interacting || phase == .decelerating { pinned = nil }
         }
         .task(id: reader.scrollRequest) {
-            guard let request = reader.scrollRequest else { return }
-            visible = []
+            guard let request = reader.scrollRequest, contains(request.messageID) else { return }
             pinned = request.messageID
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
@@ -115,7 +114,6 @@ struct ConversationScreen: View {
 
     private func show(_ next: Conversation?) {
         if let next {
-            visible = []
             pinned = nil
             conversation = next
         } else {
@@ -156,15 +154,11 @@ struct ConversationScreen: View {
 
     /// Cards that hold a web view: those on screen plus one either side.
     private var live: Set<String> {
-        let ids = reader.messages.map(\.messageID)
-        var result = visible
-        for (index, id) in ids.enumerated() where visible.contains(id) {
-            if index > 0 { result.insert(ids[index - 1]) }
-            if index + 1 < ids.count { result.insert(ids[index + 1]) }
-        }
-        if visible.isEmpty, let target = reader.scrollRequest?.messageID ?? reader.focusedID { result.insert(target) }
-        return result
+        let request = reader.scrollRequest.map(\.messageID).flatMap { contains($0) ? $0 : nil }
+        return ConversationLayout.live(ids: reader.messages.map(\.messageID), visible: visible, target: request ?? reader.focusedID)
     }
+
+    private func contains(_ id: String) -> Bool { reader.messages.contains { $0.messageID == id } }
 }
 
 private struct MessageCard: View {

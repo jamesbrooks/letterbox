@@ -32,13 +32,15 @@ struct ReaderColumn: View {
                     .padding(EdgeInsets(top: 16, leading: 28, bottom: 0, trailing: 28))
             }
             Group {
-                if let reader, reader.conversation != nil {
+                if let reader, let conversation = reader.conversation {
                     ConversationView(reader: reader, model: model)
+                        .id(conversation.id)
                 } else {
                     EmptyState(title: "No Message Selected", detail: "")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: reader?.conversation?.id) { _, _ in model?.find.close() }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let mail, mail.listSelection.count > 1 {
                     SelectionBar(count: mail.listSelection.count, archiveShortcut: shortcut(.archive)) { model?.archive() }
