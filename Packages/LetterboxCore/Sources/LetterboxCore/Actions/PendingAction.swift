@@ -213,6 +213,56 @@ extension MailCache {
         try message.update(db)
     }
 
+    /// What marking a label read changed in the cache, so a failure can put it back exactly.
+    public struct LocalMarkRead: Sendable {
+        var messageIDs: [String]
+        var inboxUnread: Int?
+        var labelUnread: Int?
+    }
+
+    /// Marks a label's cached messages read and zeroes its counts at once, ahead of Gmail.
+    public func markReadLocally(labelID: String, accountID: String) throws -> LocalMarkRead {
+        try writer.write { db in
+            let messages = try CachedMessage.filter(Column("accountID") == accountID).fetchAll(db).filter { $0.isUnread && $0.has(labelID) }
+            for var message in messages {
+                message.labelIDs.removeAll { $0 == "UNREAD" }
+                try message.update(db)
+            }
+            var inboxUnread: Int?
+            if labelID == "INBOX", var state = try SyncStateRecord.fetchOne(db, key: accountID) {
+                inboxUnread = state.inboxUnread
+                state.inboxUnread = 0
+                try state.save(db)
+            }
+            var labelUnread: Int?
+            if var label = try LabelRecord.fetchOne(db, key: ["accountID": accountID, "labelID": labelID]), label.threadsUnread != nil {
+                labelUnread = label.threadsUnread
+                label.threadsUnread = 0
+                try label.update(db)
+            }
+            return LocalMarkRead(messageIDs: messages.map(\.messageID), inboxUnread: inboxUnread, labelUnread: labelUnread)
+        }
+    }
+
+    /// Undoes `markReadLocally` after Gmail refused the change.
+    public func undoMarkRead(_ change: LocalMarkRead, labelID: String, accountID: String) throws {
+        try writer.write { db in
+            for id in change.messageIDs {
+                guard var message = try CachedMessage.fetchOne(db, key: ["accountID": accountID, "messageID": id]), !message.isUnread else { continue }
+                message.labelIDs.append("UNREAD")
+                try message.update(db)
+            }
+            if let count = change.inboxUnread, var state = try SyncStateRecord.fetchOne(db, key: accountID) {
+                state.inboxUnread = count
+                try state.save(db)
+            }
+            if let count = change.labelUnread, var label = try LabelRecord.fetchOne(db, key: ["accountID": accountID, "labelID": labelID]) {
+                label.threadsUnread = count
+                try label.update(db)
+            }
+        }
+    }
+
     /// Actions Gmail hasn't accepted yet, oldest first.
     public func pendingActions() throws -> [PendingAction] {
         try writer.read { db in try PendingAction.unsent.order(Column("id")).fetchAll(db) }

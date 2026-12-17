@@ -202,6 +202,32 @@ struct StoreTests {
         #expect(store.notice == nil)
     }
 
+    @Test func markAllReadPutsBackWhatItPredictedWhenGmailRefuses() async throws {
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { store.unreadCount(.inbox) == 1 && store.listCount == 1 })
+
+        let change = try services.cache.markReadLocally(labelID: "INBOX", accountID: "personal")
+        #expect(try services.cache.message("m1", accountID: "personal")?.isUnread == false)
+        #expect(await waitUntil { store.unreadCount(.inbox) == 0 })
+        try services.cache.undoMarkRead(change, labelID: "INBOX", accountID: "personal")
+        #expect(try services.cache.message("m1", accountID: "personal")?.isUnread == true)
+        #expect(await waitUntil { store.unreadCount(.inbox) == 1 })
+
+        server.failNext(pathContains: "batchModify", status: 400)
+        await store.markAllRead(.unified(.inbox))
+        #expect(store.notice?.hasPrefix("Couldn't mark all as read") == true)
+        #expect(await waitUntil { store.unreadCount(.inbox) == 1 && store.listUnread == 1 })
+        #expect(try services.cache.message("m1", accountID: "personal")?.isUnread == true)
+
+        let marking = Task { await store.markAllRead(.unified(.inbox)) }
+        #expect(await waitUntil { store.unreadCount(.inbox) == 0 }, "the count drops before Gmail answers")
+        await marking.value
+        #expect(server.message("m1", in: "me@example.com")?.labelIDs.contains("UNREAD") == false)
+        #expect(await waitUntil { store.unreadCount(.inbox) == 0 && store.listUnread == 0 })
+    }
+
     @Test func remoteImagesLoadUnlessTheConfigBlocksThem() async throws {
         server.add(FakeGmailServer.Message(id: "m4", subject: "Pixel", html: #"<p>Hi <img src="https://example.com/a.png"></p>"#, text: nil), to: "me@example.com")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")

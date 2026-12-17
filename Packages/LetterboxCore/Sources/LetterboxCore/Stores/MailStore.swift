@@ -345,35 +345,55 @@ public final class MailStore {
         }
     }
 
-    /// Marks everything unread in a mailbox read on Gmail, then syncs so lists and counts catch up; there's no undo.
+    /// Marks everything unread in a mailbox read: at once on screen and in the cache, then on Gmail, then a sync confirms Gmail's counts.
+    /// If Gmail refuses, exactly what changed locally is put back. There's no undo.
     public func markAllRead(_ mailbox: MailboxSelection) async {
         guard let services else { return }
         let targets = labelsToMarkRead(mailbox)
-        let jobs = targets.map { (services.service(for: $0.accountID, limit: config.sync.recentMessages).engine, $0.label.id) }
-        let failures = await withTaskGroup(of: String?.self) { group in
-            for (engine, labelID) in jobs {
-                group.addTask {
-                    do {
-                        _ = try await engine.markAllRead(labelID: labelID)
-                        return nil
-                    } catch {
-                        return error.localizedDescription
-                    }
-                }
-            }
-            var failures: [String] = []
-            for await failure in group { if let failure { failures.append(failure) } }
-            return failures
+        var local: [AccountLabel: MailCache.LocalMarkRead] = [:]
+        for target in targets {
+            local[target] = try? services.cache.markReadLocally(labelID: target.label.id, accountID: target.accountID)
         }
-        if let failure = failures.first { notice = "Couldn't mark all as read: \(failure)" }
-        let cleared = Set(targets.map { "\($0.accountID)/\($0.label.id)" })
+        var shown: [AccountLabel: Set<String>] = [:]
         labelMessages = labelMessages.map { message in
-            guard message.isUnread, message.labelIDs.contains(where: { cleared.contains("\(message.accountID)/\($0)") }) else { return message }
+            guard message.isUnread, let target = targets.first(where: { $0.accountID == message.accountID && message.has($0.label.id) }) else { return message }
+            shown[target, default: []].insert(message.messageID)
             var message = message
             message.labelIDs.removeAll { $0 == "UNREAD" }
             return message
         }
         rebuildList()
+
+        let jobs = targets.map { ($0, services.service(for: $0.accountID, limit: config.sync.recentMessages).engine) }
+        let failures = await withTaskGroup(of: (AccountLabel, String)?.self) { group in
+            for (target, engine) in jobs {
+                group.addTask {
+                    do {
+                        _ = try await engine.markAllRead(labelID: target.label.id)
+                        return nil
+                    } catch {
+                        return (target, error.localizedDescription)
+                    }
+                }
+            }
+            var failures: [(AccountLabel, String)] = []
+            for await failure in group { if let failure { failures.append(failure) } }
+            return failures
+        }
+        for (target, _) in failures {
+            if let change = local[target] { try? services.cache.undoMarkRead(change, labelID: target.label.id, accountID: target.accountID) }
+            let ids = shown[target] ?? []
+            labelMessages = labelMessages.map { message in
+                guard message.accountID == target.accountID, ids.contains(message.messageID), !message.isUnread else { return message }
+                var message = message
+                message.labelIDs.append("UNREAD")
+                return message
+            }
+        }
+        if let failure = failures.first?.1 {
+            notice = "Couldn't mark all as read: \(failure)"
+            rebuildList()
+        }
         for accountID in Set(targets.map(\.accountID)) { requestSync(accountID) }
     }
 
