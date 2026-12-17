@@ -34,6 +34,7 @@ struct MailboxesView: View {
                                 }
                             }
                         }
+                        .markAllReadMenu(LabelNames.selection(for: label, accountID: account.id), mail: mail)
                     }
                 } header: {
                     AccountHeader(account: account, mail: mail)
@@ -73,6 +74,7 @@ struct MailboxesView: View {
                         }
                     }
                 }
+                .markAllReadMenu(selection, mail: mail)
             }
         }
     }
@@ -88,6 +90,7 @@ struct MailboxesView: View {
             }
         }
         .accessibilityIdentifier("mailbox-\(mailbox.rawValue)")
+        .markAllReadMenu(.unified(mailbox), mail: mail)
     }
 
     private func placeholder(_ account: AccountState) -> String {

@@ -309,6 +309,74 @@ public final class MailStore {
         }
     }
 
+    // MARK: Mark all as read
+
+    /// The labels Mark All as Read clears for a sidebar row; a unified mailbox covers each signed-in account.
+    func labelsToMarkRead(_ mailbox: MailboxSelection) -> [AccountLabel] {
+        let label = { (accountID: String, id: String) in AccountLabel(accountID: accountID, label: GmailLabel(id: id, name: id, type: "system")) }
+        return switch mailbox {
+        case .unified(let box): syncableAccountIDs.map { label($0, box.labelID) }
+        case .account(let id, let box): [label(id, box.labelID)]
+        case .label(let id, let gmailLabel): [AccountLabel(accountID: id, label: gmailLabel)]
+        case .folder(_, let labels): labels
+        }
+    }
+
+    /// The mailbox waiting on Mark All as Read's confirmation.
+    public var markAllReadRequest: MailboxSelection?
+
+    /// The confirmation's question, with the count when Gmail has given one.
+    public func markAllReadPrompt(for mailbox: MailboxSelection) -> String {
+        let name = title(for: mailbox)
+        guard let count = unreadCount(of: mailbox) else { return "Mark all conversations in \(name) as read?" }
+        return "Mark \(count.formatted()) \(count == 1 ? "conversation" : "conversations") in \(name) as read?"
+    }
+
+    /// Unread conversations Mark All as Read would clear, for its confirmation; nil when Gmail hasn't counted them.
+    public func unreadCount(of mailbox: MailboxSelection) -> Int? {
+        switch mailbox {
+        case .unified(.inbox): return inboxUnreadTotal
+        case .account(let id, .inbox): return inboxUnread[id] ?? 0
+        case .unified(let box): return snapshot.conversations(box, accountID: nil).filter(\.isUnread).count
+        case .account(let id, let box): return snapshot.conversations(box, accountID: id).filter(\.isUnread).count
+        case .label, .folder:
+            let counts = labelsToMarkRead(mailbox).map { unreadCount(labelID: $0.label.id, accountID: $0.accountID) }
+            return counts.contains(nil) ? nil : counts.compactMap { $0 }.reduce(0, +)
+        }
+    }
+
+    /// Marks everything unread in a mailbox read on Gmail, then syncs so lists and counts catch up; there's no undo.
+    public func markAllRead(_ mailbox: MailboxSelection) async {
+        guard let services else { return }
+        let targets = labelsToMarkRead(mailbox)
+        let jobs = targets.map { (services.service(for: $0.accountID, limit: config.sync.recentMessages).engine, $0.label.id) }
+        let failures = await withTaskGroup(of: String?.self) { group in
+            for (engine, labelID) in jobs {
+                group.addTask {
+                    do {
+                        _ = try await engine.markAllRead(labelID: labelID)
+                        return nil
+                    } catch {
+                        return error.localizedDescription
+                    }
+                }
+            }
+            var failures: [String] = []
+            for await failure in group { if let failure { failures.append(failure) } }
+            return failures
+        }
+        if let failure = failures.first { notice = "Couldn't mark all as read: \(failure)" }
+        let cleared = Set(targets.map { "\($0.accountID)/\($0.label.id)" })
+        labelMessages = labelMessages.map { message in
+            guard message.isUnread, message.labelIDs.contains(where: { cleared.contains("\(message.accountID)/\($0)") }) else { return message }
+            var message = message
+            message.labelIDs.removeAll { $0 == "UNREAD" }
+            return message
+        }
+        rebuildList()
+        for accountID in Set(targets.map(\.accountID)) { requestSync(accountID) }
+    }
+
     // MARK: Sync
 
     public func syncAll() {
@@ -637,8 +705,10 @@ public final class MailStore {
     }
 
     /// The selected mailbox's name, also offered as the search scope.
-    public var mailboxTitle: String {
-        switch selection {
+    public var mailboxTitle: String { title(for: selection) }
+
+    public func title(for mailbox: MailboxSelection) -> String {
+        switch mailbox {
         case .unified(let mailbox): mailbox.title
         case .account(let id, let mailbox): "\(mailbox.title) – \(accounts.first { $0.id == id }?.name ?? id)"
         case .label(_, let label): LabelNames.display(label)

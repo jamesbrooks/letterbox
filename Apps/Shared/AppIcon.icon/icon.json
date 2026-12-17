@@ -10,7 +10,14 @@
       "layers" : [
         {
           "image-name" : "letterbox-glyph.png",
-          "name" : "letterbox-glyph"
+          "name" : "letterbox-glyph",
+          "position" : {
+            "scale" : 1.25,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
         }
       ],
       "shadow" : {

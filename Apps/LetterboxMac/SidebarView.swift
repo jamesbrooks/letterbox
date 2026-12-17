@@ -59,6 +59,7 @@ struct SidebarView: View {
                 SidebarRow(title: folder.name, systemImage: folder.icon, count: mail?.unreadCount(folder).nonZero, isSelected: mail?.selection == selection) {
                     mail?.selection = selection
                 }
+                .markAllReadMenu(selection, mail: mail)
             }
         }
     }
@@ -67,6 +68,7 @@ struct SidebarView: View {
         SidebarRow(title: mailbox.title, systemImage: systemImage, count: count.flatMap { $0 > 0 ? $0 : nil }, isSelected: mail?.selection == .unified(mailbox)) {
             mail?.selection = .unified(mailbox)
         }
+        .markAllReadMenu(.unified(mailbox), mail: mail)
     }
 
     private var expandedIDs: Set<String> {
@@ -189,6 +191,7 @@ private struct AccountSection: View {
                     mail?.selection = selection
                 }
                 .font(.system(size: 13))
+                .markAllReadMenu(selection, mail: mail)
             }
         }
     }

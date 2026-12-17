@@ -49,6 +49,7 @@ struct MainWindow: View {
                 model.mail.smtpPasswordSaved()
             }
         }
+        .markAllReadConfirmation(model?.mail)
     }
 
     private var paneBorder: some View {

@@ -163,6 +163,45 @@ struct StoreTests {
         #expect(AppConfig.Folder(name: "None", labels: [AppConfig.LabelReference(accountID: "work", name: "Nope")]).selection(in: store.accounts) == nil)
     }
 
+    @Test func aFolderPagesInDateOrderShowsGmailsTotalsAndMarksAllRead() async throws {
+        server.addAccount("me@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_1", name: "Busy")])
+        server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_2", name: "Quiet")])
+        for index in 0 ..< 60 {
+            server.add(FakeGmailServer.Message(id: "b\(index)", labelIDs: ["Label_1"] + (index < 10 ? ["UNREAD"] : []), subject: "Busy \(index)", date: .now.addingTimeInterval(-Double(index) * 3600)), to: "me@example.com")
+            server.add(FakeGmailServer.Message(id: "q\(index)", labelIDs: ["Label_2"] + (index < 5 ? ["UNREAD"] : []), subject: "Quiet \(index)", date: .now.addingTimeInterval(-Double(index) * 86400 - 60)), to: "work@example.com")
+        }
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
+        var config = config
+        config.accounts.append(AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com"))
+        let store = MailStore(services: services)
+        store.apply(config)
+        let folder = AppConfig.Folder(name: "Both", labels: [AppConfig.LabelReference(accountID: "personal", name: "Busy"), AppConfig.LabelReference(accountID: "work", name: "Quiet")])
+        #expect(await waitUntil { store.unreadCount(labelID: "Label_1", accountID: "personal") == 10 && store.unreadCount(labelID: "Label_2", accountID: "work") == 5 })
+
+        store.selection = try #require(folder.selection(in: store.accounts))
+        #expect(await waitUntil { store.listCount == 53 }, "Quiet's mail older than Busy's first page waits until Busy catches up")
+        #expect(store.listTotal == 120)
+        #expect(store.listUnread == 15)
+        #expect(store.canLoadMore)
+        store.loadMore()
+        #expect(await waitUntil { store.listCount == 110 })
+        store.loadMore()
+        #expect(await waitUntil { store.listCount == 120 })
+        #expect(!store.canLoadMore)
+        let dates = store.sections.flatMap(\.rows).map(\.conversation.date)
+        #expect(dates == dates.sorted(by: >))
+
+        let mailbox = store.selection
+        #expect(store.markAllReadPrompt(for: mailbox) == "Mark 15 conversations in Both as read?")
+        await store.markAllRead(mailbox)
+        #expect(store.sections.flatMap(\.rows).allSatisfy { !$0.conversation.isUnread })
+        #expect(server.message("b0", in: "me@example.com")?.labelIDs.contains("UNREAD") == false)
+        #expect(server.message("q4", in: "work@example.com")?.labelIDs.contains("UNREAD") == false)
+        #expect(await waitUntil { store.listUnread == 0 })
+        #expect(store.notice == nil)
+    }
+
     @Test func remoteImagesLoadUnlessTheConfigBlocksThem() async throws {
         server.add(FakeGmailServer.Message(id: "m4", subject: "Pixel", html: #"<p>Hi <img src="https://example.com/a.png"></p>"#, text: nil), to: "me@example.com")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")

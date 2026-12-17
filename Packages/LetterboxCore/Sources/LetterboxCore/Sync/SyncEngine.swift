@@ -212,6 +212,19 @@ extension SyncEngine {
         try await fetchLabelPage(labelID, maxThreads: maxThreads).messages
     }
 
+    /// Marks every unread message under a label read on Gmail, loaded or not; returns how many it changed.
+    public func markAllRead(labelID: String) async throws -> Int {
+        var ids: [String] = []
+        var pageToken: String?
+        repeat {
+            let page = try await client.messages(labelIDs: [labelID, "UNREAD"], pageToken: pageToken, maxResults: 500)
+            ids += (page.messages ?? []).map(\.id)
+            pageToken = page.nextPageToken
+        } while pageToken != nil
+        if !ids.isEmpty { try await client.batchModify(messageIDs: ids, adding: [], removing: ["UNREAD"]) }
+        return ids.count
+    }
+
     /// One page of a label's threads, newest first, with the token for the next page; nil once the label has run out.
     public func fetchLabelPage(_ labelID: String, pageToken: String? = nil, maxThreads: Int = 50) async throws -> (messages: [CachedMessage], nextPageToken: String?) {
         let list = try await client.threads(labelIDs: [labelID], pageToken: pageToken, maxResults: maxThreads)

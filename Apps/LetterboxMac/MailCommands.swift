@@ -112,6 +112,8 @@ struct MailCommands: Commands {
             Button("Get New Mail") { mail?.syncAll() }
                 .keyboardShortcut(shortcut(.getNewMail))
                 .disabled(mail?.isConfigured != true)
+            Button("Mark All as Read") { mail?.markAllReadRequest = mail?.selection }
+                .disabled(mail.map { $0.unreadCount(of: $0.selection) == 0 } ?? true)
             #if DEBUG
             if let simulate = mail?.services?.simulateNewMail {
                 Divider()
