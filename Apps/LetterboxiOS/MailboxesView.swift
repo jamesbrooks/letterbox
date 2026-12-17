@@ -29,7 +29,7 @@ struct MailboxesView: View {
                             HStack {
                                 Label(LabelNames.display(label), systemImage: icon(for: label))
                                 Spacer()
-                                if label.id == "INBOX", let count = mail.unreadCount(.inbox, accountID: account.id).nonZero {
+                                if let count = (label.id == "INBOX" ? mail.unreadCount(.inbox, accountID: account.id) : mail.unreadCount(labelID: label.id, accountID: account.id))?.nonZero {
                                     Text("\(count)").foregroundStyle(theme.color(.secondaryText))
                                 }
                             }
@@ -65,7 +65,13 @@ struct MailboxesView: View {
         case .folder(let folder):
             if let selection = folder.selection(in: mail.accounts) {
                 NavigationLink(value: Route.mailbox(selection)) {
-                    Label(folder.name, systemImage: folder.icon)
+                    HStack {
+                        Label(folder.name, systemImage: folder.icon)
+                        Spacer()
+                        if let count = mail.unreadCount(folder).nonZero {
+                            Text("\(count)").foregroundStyle(theme.color(.secondaryText))
+                        }
+                    }
                 }
             }
         }

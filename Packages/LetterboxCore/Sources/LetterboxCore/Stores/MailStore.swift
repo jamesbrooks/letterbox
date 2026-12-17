@@ -100,6 +100,8 @@ public final class MailStore {
     public private(set) var listCount = 0
     /// Unread conversations in each account's Inbox: the one number the sidebar, list header and Dock badge show.
     public private(set) var inboxUnread: [String: Int] = [:]
+    /// Unread conversations in each user label, by account then label id, as Gmail last counted them.
+    public private(set) var labelUnread: [String: [String: Int]] = [:]
     private var localListUnread = 0
     public private(set) var isOffline = false
     public private(set) var isLoadingList = false
@@ -257,13 +259,14 @@ public final class MailStore {
     private func observeUnread(_ services: MailServices, ids: [String]) {
         unreadObservation?.cancel()
         let observation = ValueObservation.tracking { db in
-            Dictionary(uniqueKeysWithValues: try ids.map { ($0, try MailCache.inboxUnread(db, accountID: $0)) })
+            (Dictionary(uniqueKeysWithValues: try ids.map { ($0, try MailCache.inboxUnread(db, accountID: $0)) }), try MailCache.labelUnread(db, accountIDs: ids))
         }
         unreadObservation = Task { [weak self] in
             do {
-                for try await counts in observation.values(in: services.cache.writer) {
+                for try await (inbox, labels) in observation.values(in: services.cache.writer) {
                     guard let self else { return }
-                    if counts != self.inboxUnread { self.inboxUnread = counts }
+                    if inbox != self.inboxUnread { self.inboxUnread = inbox }
+                    if labels != self.labelUnread { self.labelUnread = labels }
                 }
             } catch {
                 Log.sync.error("Unread count observation stopped: \(error.localizedDescription, privacy: .public)")
@@ -652,6 +655,16 @@ public final class MailStore {
         guard mailbox == .inbox else { return snapshot.unreadCount(mailbox, accountID: accountID) }
         if let accountID { return inboxUnread[accountID] ?? 0 }
         return inboxUnreadTotal
+    }
+
+    /// A user label's unread conversations; nil for labels Letterbox doesn't count.
+    public func unreadCount(labelID: String, accountID: String) -> Int? {
+        labelUnread[accountID]?[labelID]
+    }
+
+    /// A config folder's unread conversations: the sum of its labels' counts.
+    public func unreadCount(_ folder: AppConfig.Folder) -> Int {
+        folder.labels(in: accounts).reduce(0) { $0 + (unreadCount(labelID: $1.label.id, accountID: $1.accountID) ?? 0) }
     }
 
     /// The unified Inbox's unread count, for the sidebar, the list header and the Dock badge.

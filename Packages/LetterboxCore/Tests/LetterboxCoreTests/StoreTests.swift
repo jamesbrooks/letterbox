@@ -123,10 +123,10 @@ struct StoreTests {
 
     @Test func aFolderMergesLabelsFromBothAccounts() async throws {
         server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "PRs")])
-        server.add(FakeGmailServer.Message(id: "w1", labelIDs: ["Label_9"], subject: "Review #2", date: .now), to: "work@example.com")
+        server.add(FakeGmailServer.Message(id: "w1", labelIDs: ["Label_9", "UNREAD"], subject: "Review #2", date: .now), to: "work@example.com")
         server.add(FakeGmailServer.Message(id: "w2", labelIDs: ["INBOX"], subject: "Not in the folder"), to: "work@example.com")
         server.addAccount("me@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_4", name: "Pull Requests"), GmailLabel(id: "Label_5", name: "Reviews")])
-        server.add(FakeGmailServer.Message(id: "p1", labelIDs: ["Label_4", "Label_5"], subject: "Review #1", date: .now.addingTimeInterval(-60)), to: "me@example.com")
+        server.add(FakeGmailServer.Message(id: "p1", labelIDs: ["Label_4", "Label_5", "UNREAD"], subject: "Review #1", date: .now.addingTimeInterval(-60)), to: "me@example.com")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
         var config = config
@@ -150,6 +150,13 @@ struct StoreTests {
         #expect(store.sections.flatMap(\.rows).map(\.conversation.subject) == ["Review #2", "Review #1"])
         #expect(store.sections.flatMap(\.rows).map(\.conversation.count) == [1, 1])
         #expect(store.mailboxTitle == "Pull Requests")
+        #expect(await waitUntil { store.unreadCount(labelID: "Label_9", accountID: "work") == 1 && store.unreadCount(labelID: "Label_4", accountID: "personal") == 1 })
+        #expect(store.unreadCount(folder) == 3, "each label counts its own unread conversations, as Gmail does")
+        #expect(store.unreadCount(labelID: "INBOX", accountID: "work") == nil)
+        #expect(store.unreadCount(.inbox) == 0, "label counts never reach the Inbox badge")
+        try services.cache.replaceLabels(FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "PRs")], for: "work")
+        let kept = try await services.cache.writer.read { try MailCache.labelUnread($0, accountIDs: ["work"]) }
+        #expect(kept == ["work": ["Label_9": 1]])
 
         let single = AppConfig.Folder(name: "Mine", labels: [AppConfig.LabelReference(accountID: "work", name: "PRs")])
         #expect(single.selection(in: store.accounts) == .label("work", GmailLabel(id: "Label_9", name: "PRs")))

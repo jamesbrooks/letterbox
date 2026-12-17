@@ -90,6 +90,7 @@ struct LabelRecord: Codable, FetchableRecord, PersistableRecord {
     var name: String
     var type: String?
     var visibility: String?
+    var threadsUnread: Int?
 }
 
 struct ThreadRecord: Codable, FetchableRecord, PersistableRecord {
@@ -245,6 +246,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v7-search") { db in
             try createSearchIndex(db)
         }
+        migrator.registerMigration("v8-label-unread") { db in
+            try db.alter(table: "label") { t in t.add(column: "threadsUnread", .integer) }
+        }
         return migrator
     }
 
@@ -296,13 +300,32 @@ public final class MailCache: Sendable {
 
     // MARK: Labels
 
+    /// Replaces an account's labels, keeping the unread counts of those that stay.
     public func replaceLabels(_ labels: [GmailLabel], for accountID: String) throws {
         try writer.write { db in
+            let old = try LabelRecord.filter(Column("accountID") == accountID).fetchAll(db)
+            let unread = Dictionary(old.map { ($0.labelID, $0.threadsUnread) }, uniquingKeysWith: { a, _ in a })
             try LabelRecord.filter(Column("accountID") == accountID).deleteAll(db)
             for label in labels {
-                try LabelRecord(accountID: accountID, labelID: label.id, name: label.name, type: label.type, visibility: label.labelListVisibility).insert(db)
+                try LabelRecord(accountID: accountID, labelID: label.id, name: label.name, type: label.type, visibility: label.labelListVisibility, threadsUnread: unread[label.id] ?? nil).insert(db)
             }
         }
+    }
+
+    /// Stores Gmail's unread conversation count for one label.
+    public func setLabelUnread(_ count: Int, labelID: String, for accountID: String) throws {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE label SET threadsUnread = ? WHERE accountID = ? AND labelID = ?", arguments: [count, accountID, labelID])
+        }
+    }
+
+    /// Unread conversations per user label, by account then label id.
+    static func labelUnread(_ db: Database, accountIDs: [String]) throws -> [String: [String: Int]] {
+        var result: [String: [String: Int]] = [:]
+        for record in try LabelRecord.filter(accountIDs.contains(Column("accountID")) && Column("threadsUnread") != nil).fetchAll(db) {
+            result[record.accountID, default: [:]][record.labelID] = record.threadsUnread
+        }
+        return result
     }
 
     public func labels(for accountID: String) throws -> [GmailLabel] {

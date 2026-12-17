@@ -55,7 +55,16 @@ public actor SyncEngine {
         }
         if case .refreshed = outcome { arrivals = [] }
         try await refreshUnreadCount()
+        try await refreshLabelCounts()
         return outcome
+    }
+
+    /// Gmail's unread conversation count for each user label, shown beside it in the sidebar.
+    public func refreshLabelCounts() async throws {
+        for label in try cache.labels(for: accountID) where label.type == "user" {
+            guard let counts = try? await client.labelCounts(id: label.id) else { continue }
+            try cache.setLabelUnread(counts.threadsUnread ?? 0, labelID: label.id, for: accountID)
+        }
     }
 
     /// Message ids that history sync saw arrive in Inbox since the last call; window refreshes never report any.

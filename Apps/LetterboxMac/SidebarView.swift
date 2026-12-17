@@ -56,7 +56,7 @@ struct SidebarView: View {
             }
         case .folder(let folder):
             if let selection = folder.selection(in: mail?.accounts ?? []) {
-                SidebarRow(title: folder.name, systemImage: folder.icon, count: nil, isSelected: mail?.selection == selection) {
+                SidebarRow(title: folder.name, systemImage: folder.icon, count: mail?.unreadCount(folder).nonZero, isSelected: mail?.selection == selection) {
                     mail?.selection = selection
                 }
             }
@@ -182,7 +182,7 @@ private struct AccountSection: View {
                 SidebarRow(
                     title: LabelNames.display(label),
                     systemImage: nil,
-                    count: label.id == "INBOX" ? mail?.unreadCount(.inbox, accountID: account.id).nonZero : nil,
+                    count: label.id == "INBOX" ? mail?.unreadCount(.inbox, accountID: account.id).nonZero : mail?.unreadCount(labelID: label.id, accountID: account.id)?.nonZero,
                     isSelected: mail?.selection == selection,
                     indent: 18
                 ) {
