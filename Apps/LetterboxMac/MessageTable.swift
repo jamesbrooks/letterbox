@@ -16,10 +16,13 @@ struct MessageTable: NSViewRepresentable {
     enum Item: Equatable {
         case header(DayGroup)
         case row(ListRow)
+        /// The last row while a label or folder has older mail to fetch.
+        case loadingMore
     }
 
     static let rowHeight: CGFloat = 86
     static let headerHeight: CGFloat = 30
+    static let footerHeight: CGFloat = 44
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -182,7 +185,7 @@ struct MessageTable: NSViewRepresentable {
         func apply(_ parent: MessageTable, force: Bool) {
             self.parent = parent
             guard let table else { return }
-            let newItems = parent.sections.flatMap { [Item.header($0.group)] + $0.rows.map(Item.row) }
+            let newItems = parent.sections.flatMap { [Item.header($0.group)] + $0.rows.map(Item.row) } + (parent.mail.canLoadMore ? [.loadingMore] : [])
             let themeChanged = theme != parent.theme
             theme = parent.theme
             table.backgroundColor = NSColor(parent.theme.color(.list))
@@ -256,8 +259,11 @@ struct MessageTable: NSViewRepresentable {
         }
 
         func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-            if case .header = items[row] { return MessageTable.headerHeight }
-            return MessageTable.rowHeight
+            switch items[row] {
+            case .header: return MessageTable.headerHeight
+            case .row: return MessageTable.rowHeight
+            case .loadingMore: return MessageTable.footerHeight
+            }
         }
 
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
@@ -282,6 +288,10 @@ struct MessageTable: NSViewRepresentable {
                 let cell = tableView.makeView(withIdentifier: MessageCellView.identifier, owner: nil) as? MessageCellView ?? MessageCellView()
                 cell.configure(item, isSelected: selection.contains(item.id), highlights: highlights, theme: parent.theme)
                 if row == items.count - 1 { parent.mail.reachedEndOfList() }
+                return cell
+            case .loadingMore:
+                let cell = tableView.makeView(withIdentifier: LoadingCellView.identifier, owner: nil) as? LoadingCellView ?? LoadingCellView()
+                cell.configure(theme: parent.theme)
                 return cell
             }
         }
@@ -539,6 +549,39 @@ final class MessageCellView: NSTableCellView {
         dot.frame = NSRect(x: 12, y: 13, width: 9, height: 9)
         flag.frame = NSRect(x: 11, y: 29, width: 11, height: 12)
         divider.frame = NSRect(x: 0, y: bounds.height - 1, width: width, height: 1)
+    }
+}
+
+/// A spinner and a line of text under the last message while older mail loads.
+final class LoadingCellView: NSTableCellView {
+    static let identifier = NSUserInterfaceItemIdentifier("loadingMore")
+    private let spinner = NSProgressIndicator()
+    private let text = label(.systemFont(ofSize: 11))
+
+    init() {
+        super.init(frame: .zero)
+        identifier = Self.identifier
+        wantsLayer = true
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        text.stringValue = "Loading older messages…"
+        let row = NSStackView(views: [spinner, text])
+        row.spacing = 6
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+        NSLayoutConstraint.activate([row.centerXAnchor.constraint(equalTo: centerXAnchor), row.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        setAccessibilityLabel(text.stringValue)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(theme: Theme) {
+        let fill = theme[.list].nsColor
+        layer?.backgroundColor = fill.cgColor
+        text.backgroundColor = fill
+        text.textColor = theme[.secondaryText].nsColor
+        spinner.startAnimation(nil)
     }
 }
 

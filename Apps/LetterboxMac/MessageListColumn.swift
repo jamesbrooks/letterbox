@@ -90,11 +90,6 @@ struct MessageListColumn: View {
                 if let model {
                     MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, focusRequest: model.listFocusRequest, mail: mail, model: model)
                         .id(mail.selection)
-                        .overlay(alignment: .bottom) {
-                            if mail.isLoadingMore {
-                                ProgressView().controlSize(.small).padding(10)
-                            }
-                        }
                 }
             } else if mail.isSearching {
                 EmptyState(title: mail.gmailSearch == .searching || mail.gmailSearch == .idle ? "Searching…" : "No Results", detail: "")
