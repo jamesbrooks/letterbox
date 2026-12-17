@@ -57,6 +57,14 @@ load_remote_images = true   # false blocks remote images until allowed per messa
 [shortcuts]
 archive = "ctrl+cmd+a"
 
+# [sidebar]
+# favourites = ["inbox", "Pull Requests", "sent", "drafts", "flagged"]   # the top group, in this order
+#
+# [[sidebar.folders]]
+# name = "Pull Requests"
+# icon = "folder"                                     # any SF Symbol
+# labels = ["personal:Pull Requests", "work:PRs"]     # account id, a colon, then the Gmail label
+
 [macos]
 # any top-level key can be overridden per platform, e.g.
 # theme = "slate"

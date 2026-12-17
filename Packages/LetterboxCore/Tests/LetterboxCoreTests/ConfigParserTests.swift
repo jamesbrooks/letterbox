@@ -188,3 +188,58 @@ struct ConfigParserTests {
         }
     }
 }
+
+struct SidebarConfigTests {
+    static let accounts = """
+    [[accounts]]
+    id = "personal"
+    name = "Personal"
+    gmail = "me@example.com"
+
+    [[accounts]]
+    id = "work"
+    name = "Work"
+    gmail = "me@company.example"
+
+    """
+
+    @Test func foldersSitWhereFavouritesPutThemAndMailboxesAlwaysShow() throws {
+        let config = try ConfigParser.parse(Self.accounts + """
+        [sidebar]
+        favourites = ["Inbox", "Pull Requests", "sent"]
+
+        [[sidebar.folders]]
+        name = "Pull Requests"
+        labels = ["personal:Pull Requests", "work: Code: Reviews"]
+
+        [[sidebar.folders]]
+        name = "Receipts"
+        icon = "cart"
+        labels = ["personal:Receipts"]
+        """, platform: .macos)
+
+        let requests = AppConfig.Folder(name: "Pull Requests", labels: [
+            AppConfig.LabelReference(accountID: "personal", name: "Pull Requests"),
+            AppConfig.LabelReference(accountID: "work", name: "Code: Reviews"),
+        ])
+        let receipts = AppConfig.Folder(name: "Receipts", icon: "cart", labels: [AppConfig.LabelReference(accountID: "personal", name: "Receipts")])
+        #expect(config.sidebar.favourites == [.mailbox(.inbox), .folder(requests), .mailbox(.sent), .mailbox(.drafts), .mailbox(.flagged), .folder(receipts)])
+        #expect(try ConfigParser.parse("", platform: .macos).sidebar.favourites == Mailbox.allCases.map { .mailbox($0) })
+    }
+
+    @Test func mistakesNameTheEntry() {
+        func problem(_ sidebar: String) -> String? {
+            do {
+                _ = try ConfigParser.parse(Self.accounts + sidebar, platform: .macos)
+                return nil
+            } catch {
+                return error.problem
+            }
+        }
+        #expect(problem("[sidebar]\nfavourites = [\"inbox\", \"Nope\"]")?.contains("\"Nope\" in sidebar.favourites") == true)
+        #expect(problem("[[sidebar.folders]]\nname = \"PRs\"\nlabels = [\"home:PRs\"]")?.contains("\"home:PRs\"") == true)
+        #expect(problem("[[sidebar.folders]]\nname = \"PRs\"\nlabels = [\"PRs\"]")?.contains("account id") == true)
+        #expect(problem("[[sidebar.folders]]\nname = \"PRs\"")?.contains("needs labels") == true)
+        #expect(problem("[[sidebar.folders]]\nname = \"PRs\"\nlabels = [\"personal:A\"]\n[[sidebar.folders]]\nname = \"prs\"\nlabels = [\"work:B\"]")?.contains("two folders") == true)
+    }
+}

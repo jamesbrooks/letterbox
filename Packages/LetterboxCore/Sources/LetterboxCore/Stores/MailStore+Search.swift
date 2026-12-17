@@ -66,7 +66,12 @@ extension MailStore {
     /// Words to highlight in result rows.
     public var highlightTerms: [String] { search?.query.highlightTerms ?? [] }
 
-    var searchScope: MailboxSelection? { searchAllMailboxes ? nil : selection }
+    /// A combined folder's labels differ per account, so searching it covers all mailboxes.
+    var searchScope: MailboxSelection? {
+        if searchAllMailboxes { return nil }
+        if case .folder = selection { return nil }
+        return selection
+    }
 
     func searchTextChanged() {
         let query = SearchQuery(searchText)

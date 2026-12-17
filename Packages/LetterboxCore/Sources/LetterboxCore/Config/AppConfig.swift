@@ -22,6 +22,7 @@ public struct AppConfig: Equatable, Sendable {
     public var compose = Compose()
     public var reader = Reader()
     public var shortcuts = Shortcuts()
+    public var sidebar = Sidebar()
 
     public init() {}
 
@@ -74,5 +75,28 @@ public struct AppConfig: Equatable, Sendable {
     public struct Reader: Equatable, Sendable {
         public var newestFirst = false
         public var loadRemoteImages = true
+    }
+
+    /// The sidebar's top group: the unified mailboxes and `[[sidebar.folders]]`, in the order `[sidebar] favourites` gives.
+    public struct Sidebar: Equatable, Sendable {
+        public var favourites: [Favourite] = Mailbox.allCases.map { .mailbox($0) }
+    }
+
+    public enum Favourite: Hashable, Sendable {
+        case mailbox(Mailbox)
+        case folder(Folder)
+    }
+
+    /// One or more Gmail labels shown as one folder, from either account.
+    public struct Folder: Hashable, Sendable {
+        public var name: String
+        public var icon = "folder"
+        public var labels: [LabelReference]
+    }
+
+    /// A label named in the config as `account:Label name`.
+    public struct LabelReference: Hashable, Sendable {
+        public var accountID: String
+        public var name: String
     }
 }

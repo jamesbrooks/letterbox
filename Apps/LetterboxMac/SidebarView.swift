@@ -22,13 +22,8 @@ struct SidebarView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    mailboxRow(.inbox, systemImage: "tray", count: mail?.unreadCount(.inbox))
-                    mailboxRow(.sent, systemImage: "paperplane", count: nil)
-                    if let mail, mail.count(.drafts) > 0 {
-                        mailboxRow(.drafts, systemImage: "doc", count: mail.count(.drafts))
-                    }
-                    if let mail, mail.count(.flagged) > 0 {
-                        mailboxRow(.flagged, systemImage: "flag", count: mail.count(.flagged))
+                    ForEach(configStore.config.sidebar.favourites, id: \.self) { favourite in
+                        favouriteRow(favourite)
                     }
 
                     theme.color(.divider)
@@ -48,6 +43,24 @@ struct SidebarView: View {
         .padding(.horizontal, 10)
         .frame(maxHeight: .infinity)
         .background(theme.color(.sidebar))
+    }
+
+    /// Drafts and Flagged show only when they hold mail, and a folder only once its labels are found.
+    @ViewBuilder private func favouriteRow(_ favourite: AppConfig.Favourite) -> some View {
+        switch favourite {
+        case .mailbox(.inbox): mailboxRow(.inbox, systemImage: "tray", count: mail?.unreadCount(.inbox))
+        case .mailbox(.sent): mailboxRow(.sent, systemImage: "paperplane", count: nil)
+        case .mailbox(let mailbox):
+            if let mail, mail.count(mailbox) > 0 {
+                mailboxRow(mailbox, systemImage: mailbox == .drafts ? "doc" : "flag", count: mail.count(mailbox))
+            }
+        case .folder(let folder):
+            if let selection = folder.selection(in: mail?.accounts ?? []) {
+                SidebarRow(title: folder.name, systemImage: folder.icon, count: nil, isSelected: mail?.selection == selection) {
+                    mail?.selection = selection
+                }
+            }
+        }
     }
 
     private func mailboxRow(_ mailbox: Mailbox, systemImage: String, count: Int?) -> some View {
@@ -165,7 +178,7 @@ private struct AccountSection: View {
                     .padding(EdgeInsets(top: 5, leading: 28, bottom: 5, trailing: 10))
             }
             ForEach(LabelNames.sidebarLabels(account.labels)) { label in
-                let selection = selection(for: label)
+                let selection = LabelNames.selection(for: label, accountID: account.id)
                 SidebarRow(
                     title: LabelNames.display(label),
                     systemImage: nil,
@@ -208,11 +221,6 @@ private struct AccountSection: View {
         default:
             EmptyView()
         }
-    }
-
-    private func selection(for label: GmailLabel) -> MailboxSelection {
-        if let mailbox = LabelNames.mailbox(for: label.id) { return .account(account.id, mailbox) }
-        return .label(account.id, label)
     }
 }
 

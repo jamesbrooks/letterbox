@@ -74,7 +74,46 @@ public enum ConfigParser {
         if let shortcuts = try root.table("shortcuts") {
             config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
         }
+        if let sidebar = try root.table("sidebar") {
+            config.sidebar = try self.sidebar(from: sidebar, accountIDs: Set(config.accounts.map(\.id)))
+        }
         return config
+    }
+
+    private static func sidebar(from table: TableReader, accountIDs: Set<String>) throws(ConfigError) -> AppConfig.Sidebar {
+        var folders: [AppConfig.Folder] = []
+        for folder in try table.tables("folders") ?? [] {
+            let name = try folder.requiredString("name")
+            guard !folders.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
+                throw folder.error("name", "sidebar.folders has two folders called \"\(name)\"")
+            }
+            var labels: [AppConfig.LabelReference] = []
+            for entry in try folder.strings("labels") ?? [] {
+                let parts = entry.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+                guard parts.count == 2, !parts[1].isEmpty, accountIDs.contains(parts[0]) else {
+                    throw folder.error("labels", "\"\(entry)\" in sidebar.folders \"\(name)\" should be an account id from [[accounts]], a colon and a Gmail label, such as \"\(accountIDs.sorted().first ?? "personal"):Receipts\"")
+                }
+                labels.append(AppConfig.LabelReference(accountID: parts[0], name: parts[1]))
+            }
+            guard !labels.isEmpty else { throw folder.error(nil, "sidebar.folders \"\(name)\" needs labels, such as labels = [\"personal:Receipts\"]") }
+            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels))
+        }
+
+        var favourites: [AppConfig.Favourite] = []
+        for entry in try table.strings("favourites") ?? [] {
+            let favourite: AppConfig.Favourite
+            if let mailbox = Mailbox(rawValue: entry.lowercased()) {
+                favourite = .mailbox(mailbox)
+            } else if let folder = folders.first(where: { $0.name.lowercased() == entry.lowercased() }) {
+                favourite = .folder(folder)
+            } else {
+                throw table.error("favourites", "\"\(entry)\" in sidebar.favourites isn't inbox, sent, drafts, flagged or the name of a [[sidebar.folders]] entry")
+            }
+            if !favourites.contains(favourite) { favourites.append(favourite) }
+        }
+        let rest = Mailbox.allCases.map { AppConfig.Favourite.mailbox($0) } + folders.map { .folder($0) }
+        for favourite in rest where !favourites.contains(favourite) { favourites.append(favourite) }
+        return AppConfig.Sidebar(favourites: favourites)
     }
 
     private static func account(from table: TableReader) throws(ConfigError) -> AppConfig.Account {

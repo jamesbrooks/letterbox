@@ -121,6 +121,41 @@ struct StoreTests {
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
+    @Test func aFolderMergesLabelsFromBothAccounts() async throws {
+        server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "PRs")])
+        server.add(FakeGmailServer.Message(id: "w1", labelIDs: ["Label_9"], subject: "Review #2", date: .now), to: "work@example.com")
+        server.add(FakeGmailServer.Message(id: "w2", labelIDs: ["INBOX"], subject: "Not in the folder"), to: "work@example.com")
+        server.addAccount("me@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_4", name: "Pull Requests"), GmailLabel(id: "Label_5", name: "Reviews")])
+        server.add(FakeGmailServer.Message(id: "p1", labelIDs: ["Label_4", "Label_5"], subject: "Review #1", date: .now.addingTimeInterval(-60)), to: "me@example.com")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
+        var config = config
+        config.accounts.append(AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com"))
+        let folder = AppConfig.Folder(name: "Pull Requests", labels: [
+            AppConfig.LabelReference(accountID: "personal", name: "pull requests"),
+            AppConfig.LabelReference(accountID: "personal", name: "Reviews"),
+            AppConfig.LabelReference(accountID: "work", name: "PRs"),
+            AppConfig.LabelReference(accountID: "work", name: "Missing"),
+        ])
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { store.accounts.allSatisfy { $0.labels.contains { $0.type == "user" } } })
+
+        let selection = try #require(folder.selection(in: store.accounts))
+        guard case .folder(let name, let labels) = selection else { Issue.record("expected a combined folder"); return }
+        #expect(name == "Pull Requests")
+        #expect(labels.map(\.label.id) == ["Label_4", "Label_5", "Label_9"])
+        store.selection = selection
+        #expect(await waitUntil { store.listCount == 2 })
+        #expect(store.sections.flatMap(\.rows).map(\.conversation.subject) == ["Review #2", "Review #1"])
+        #expect(store.sections.flatMap(\.rows).map(\.conversation.count) == [1, 1])
+        #expect(store.mailboxTitle == "Pull Requests")
+
+        let single = AppConfig.Folder(name: "Mine", labels: [AppConfig.LabelReference(accountID: "work", name: "PRs")])
+        #expect(single.selection(in: store.accounts) == .label("work", GmailLabel(id: "Label_9", name: "PRs")))
+        #expect(AppConfig.Folder(name: "None", labels: [AppConfig.LabelReference(accountID: "work", name: "Nope")]).selection(in: store.accounts) == nil)
+    }
+
     @Test func remoteImagesLoadUnlessTheConfigBlocksThem() async throws {
         server.add(FakeGmailServer.Message(id: "m4", subject: "Pixel", html: #"<p>Hi <img src="https://example.com/a.png"></p>"#, text: nil), to: "me@example.com")
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")

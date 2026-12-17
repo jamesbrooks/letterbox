@@ -40,6 +40,41 @@ public enum MailboxSelection: Hashable, Sendable {
     case unified(Mailbox)
     case account(String, Mailbox)
     case label(String, GmailLabel)
+    /// A config folder combining labels from more than one place.
+    case folder(String, [AccountLabel])
+}
+
+public struct AccountLabel: Hashable, Sendable {
+    public var accountID: String
+    public var label: GmailLabel
+
+    public init(accountID: String, label: GmailLabel) {
+        self.accountID = accountID
+        self.label = label
+    }
+}
+
+extension AppConfig.Folder {
+    /// The labels this folder names that the accounts have, matched by name, case aside.
+    public func labels(in accounts: [AccountState]) -> [AccountLabel] {
+        labels.compactMap { reference in
+            let account = accounts.first { $0.id == reference.accountID }
+            let label = account?.labels.first { label in
+                [label.name, LabelNames.display(label), label.id].contains { $0.caseInsensitiveCompare(reference.name) == .orderedSame }
+            }
+            return label.map { AccountLabel(accountID: reference.accountID, label: $0) }
+        }
+    }
+
+    /// What choosing the folder shows: a single label as itself, several merged; nil while none are found.
+    public func selection(in accounts: [AccountState]) -> MailboxSelection? {
+        let found = labels(in: accounts)
+        switch found.count {
+        case 0: return nil
+        case 1: return LabelNames.selection(for: found[0].label, accountID: found[0].accountID)
+        default: return .folder(name, found)
+        }
+    }
 }
 
 public struct ListRow: Identifiable, Equatable, Sendable {
@@ -482,7 +517,9 @@ public final class MailStore {
 
     public func move(to label: GmailLabel, accountID: String, ids: [String]? = nil) async -> ActionReceipt? {
         let conversations = (ids ?? listSelection.ordered(in: rowIDs)).compactMap { conversationsByID[$0] }
-        let source = moveSource == label.id ? nil : moveSource
+        var current = moveSource
+        if case .folder(_, let labels) = selection { current = labels.first { $0.accountID == accountID }?.label.id }
+        let source = current == label.id ? nil : current
         return await perform(.move(to: label.id, from: source), on: conversations.filter { $0.accountID == accountID }.map(\.id))
     }
 
@@ -494,10 +531,12 @@ public final class MailStore {
 
     private func applyInMemory(_ effects: [String: [MessageChange]]) {
         if search?.applyToOlder(effects) == true { rebuildList() }
-        guard case .label(let accountID, _) = selection, let changes = effects[accountID], !changes.isEmpty else { return }
-        let byID = Dictionary(changes.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
+        let accountIDs = Set(liveLabels.map(\.accountID))
+        let changes = effects.filter { accountIDs.contains($0.key) }.flatMap { accountID, changes in changes.map { ("\(accountID)/\($0.messageID)", $0) } }
+        guard !changes.isEmpty else { return }
+        let byID = Dictionary(changes, uniquingKeysWith: { a, _ in a })
         labelMessages = labelMessages.map { message in
-            guard message.accountID == accountID, let change = byID[message.messageID] else { return message }
+            guard let change = byID["\(message.accountID)/\(message.messageID)"] else { return message }
             var message = message
             message.labelIDs = change.applied(to: message.labelIDs)
             return message
@@ -596,6 +635,16 @@ public final class MailStore {
         case .unified(let mailbox): mailbox.title
         case .account(let id, let mailbox): "\(mailbox.title) – \(accounts.first { $0.id == id }?.name ?? id)"
         case .label(_, let label): LabelNames.display(label)
+        case .folder(let name, _): name
+        }
+    }
+
+    /// The labels the list fetches live: the label being viewed, or each label of a folder.
+    var liveLabels: [AccountLabel] {
+        switch selection {
+        case .label(let accountID, let label): [AccountLabel(accountID: accountID, label: label)]
+        case .folder(_, let labels): labels
+        default: []
         }
     }
 
@@ -637,12 +686,20 @@ public final class MailStore {
         labelMessages = []
         listSelection.clear()
         keepVisible = []
-        if case .label(let accountID, let label) = selection, let services {
+        if !liveLabels.isEmpty, let services {
             sections = []
             isLoadingList = true
-            let service = services.service(for: accountID, limit: config.sync.recentMessages)
+            let fetches = liveLabels.map { (services.service(for: $0.accountID, limit: config.sync.recentMessages).engine, $0.label.id) }
             labelTask = Task { [weak self] in
-                let messages = (try? await service.engine.fetchLabel(label.id)) ?? []
+                let messages = await withTaskGroup(of: [CachedMessage].self) { group in
+                    for (engine, labelID) in fetches { group.addTask { (try? await engine.fetchLabel(labelID)) ?? [] } }
+                    var all: [CachedMessage] = []
+                    var seen = Set<String>()
+                    for await messages in group {
+                        all += messages.filter { seen.insert("\($0.accountID)/\($0.messageID)").inserted }
+                    }
+                    return all
+                }
                 guard let self, !Task.isCancelled else { return }
                 self.labelMessages = messages
                 self.isLoadingList = false
@@ -665,6 +722,12 @@ public final class MailStore {
             case .unified(let mailbox): conversations = snapshot.conversations(mailbox, accountID: nil)
             case .account(let id, let mailbox): conversations = snapshot.conversations(mailbox, accountID: id)
             case .label(_, let label): conversations = Conversation.build(from: labelMessages, labelID: label.id)
+            case .folder(_, let labels):
+                var seen = Set<String>()
+                conversations = labels
+                    .flatMap { Conversation.build(from: labelMessages, labelID: $0.label.id, accountIDs: [$0.accountID]) }
+                    .filter { seen.insert($0.id).inserted }
+                    .sorted { $0.date > $1.date }
             }
         }
         let visible = { (list: [Conversation]) in
@@ -724,7 +787,7 @@ extension MailStore {
     public var composeAccountID: String? {
         switch selection {
         case .account(let id, _), .label(let id, _): id
-        case .unified: listSelection.focus.flatMap { conversationsByIDLookup($0)?.accountID } ?? accounts.first?.id
+        case .unified, .folder: listSelection.focus.flatMap { conversationsByIDLookup($0)?.accountID } ?? accounts.first?.id
         }
     }
 
@@ -953,5 +1016,11 @@ public enum LabelNames {
 
     public static func mailbox(for labelID: String) -> Mailbox? {
         Mailbox.allCases.first { $0.labelID == labelID }
+    }
+
+    /// What choosing an account's label shows: its own mailbox for Gmail's main folders, else the label.
+    public static func selection(for label: GmailLabel, accountID: String) -> MailboxSelection {
+        if let mailbox = mailbox(for: label.id) { return .account(accountID, mailbox) }
+        return .label(accountID, label)
     }
 }

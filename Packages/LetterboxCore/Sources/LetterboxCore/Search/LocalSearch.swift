@@ -191,6 +191,7 @@ extension MailCache {
         switch scope {
         case .unified(let mailbox), .account(_, let mailbox): mailbox.labelID
         case .label(_, let label): label.id
+        case .folder(_, let labels): labels.first?.label.id ?? "INBOX"
         }
     }
 

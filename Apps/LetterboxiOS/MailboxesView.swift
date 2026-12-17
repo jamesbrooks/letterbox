@@ -13,10 +13,9 @@ struct MailboxesView: View {
     var body: some View {
         List {
             Section {
-                row(.inbox, systemImage: "tray", count: mail.unreadCount(.inbox))
-                row(.sent, systemImage: "paperplane", count: nil)
-                if mail.count(.drafts) > 0 { row(.drafts, systemImage: "doc", count: mail.count(.drafts)) }
-                if mail.count(.flagged) > 0 { row(.flagged, systemImage: "flag", count: mail.count(.flagged)) }
+                ForEach(app.configStore?.config.sidebar.favourites ?? AppConfig().sidebar.favourites, id: \.self) { favourite in
+                    favouriteRow(favourite)
+                }
             }
             .listRowBackground(theme.color(.list))
             ForEach(mail.accounts) { account in
@@ -26,7 +25,7 @@ struct MailboxesView: View {
                             .foregroundStyle(theme.color(.secondaryText))
                     }
                     ForEach(LabelNames.sidebarLabels(account.labels)) { label in
-                        NavigationLink(value: Route.mailbox(selection(for: label, in: account))) {
+                        NavigationLink(value: Route.mailbox(LabelNames.selection(for: label, accountID: account.id))) {
                             HStack {
                                 Label(LabelNames.display(label), systemImage: icon(for: label))
                                 Spacer()
@@ -56,6 +55,22 @@ struct MailboxesView: View {
         .sheet(isPresented: $showsSettings) { SettingsView(app: app, model: model) }
     }
 
+    /// Drafts and Flagged show only when they hold mail, and a folder only once its labels are found.
+    @ViewBuilder private func favouriteRow(_ favourite: AppConfig.Favourite) -> some View {
+        switch favourite {
+        case .mailbox(.inbox): row(.inbox, systemImage: "tray", count: mail.unreadCount(.inbox))
+        case .mailbox(.sent): row(.sent, systemImage: "paperplane", count: nil)
+        case .mailbox(let mailbox):
+            if mail.count(mailbox) > 0 { row(mailbox, systemImage: mailbox == .drafts ? "doc" : "flag", count: mail.count(mailbox)) }
+        case .folder(let folder):
+            if let selection = folder.selection(in: mail.accounts) {
+                NavigationLink(value: Route.mailbox(selection)) {
+                    Label(folder.name, systemImage: folder.icon)
+                }
+            }
+        }
+    }
+
     private func row(_ mailbox: Mailbox, systemImage: String, count: Int?) -> some View {
         NavigationLink(value: Route.mailbox(.unified(mailbox))) {
             HStack {
@@ -74,11 +89,6 @@ struct MailboxesView: View {
         case .signedOut, .needsSignIn: "Sign in to see folders"
         default: mail.isConfigured ? "Loading folders…" : "Folders appear after sign-in"
         }
-    }
-
-    private func selection(for label: GmailLabel, in account: AccountState) -> MailboxSelection {
-        if let mailbox = LabelNames.mailbox(for: label.id) { return .account(account.id, mailbox) }
-        return .label(account.id, label)
     }
 
     private func icon(for label: GmailLabel) -> String {

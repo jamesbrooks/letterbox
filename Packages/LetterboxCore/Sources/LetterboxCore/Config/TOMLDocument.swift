@@ -94,6 +94,12 @@ struct TableReader {
         throw error(key, "\(name(key)) should be a number")
     }
 
+    func strings(_ key: String) throws(ConfigError) -> [String]? {
+        guard let raw = table[key] else { return nil }
+        guard let array = raw as? [Any], let strings = array as? [String] else { throw error(key, "\(name(key)) should be a list of strings") }
+        return strings
+    }
+
     func table(_ key: String) throws(ConfigError) -> TableReader? {
         try value(key, as: [String: Any].self, described: "a table").map {
             TableReader(document: document, table: $0, path: path + [key])
