@@ -11,7 +11,8 @@ usage() {
 Usage: scripts/release.sh [--notarize | --adhoc] [--no-install]
 
   (no options)  Sign with the Apple Development identity for team $TEAM and install
-                the app in /Applications. Runs on this Mac only.
+                the app in /Applications, quitting and reopening it if it's running.
+                Runs on this Mac only.
   --notarize    Sign with Developer ID, notarize and staple, and write a zip and a
                 disk image to build/release/ for running on another Mac.
   --adhoc       Sign ad hoc instead of with the Apple Development identity.
@@ -113,24 +114,22 @@ mkdir -p "$out"
 echo "==> Generating the Xcode project"
 mise exec -- xcodegen generate --quiet
 
-echo "==> Archiving (Release)"
-sign_flags=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$identity" DEVELOPMENT_TEAM=$TEAM)
-$adhoc || sign_flags+=("OTHER_CODE_SIGN_FLAGS=--timestamp")
-xcodebuild archive -project Letterbox.xcodeproj -scheme "$SCHEME" -configuration Release -destination 'generic/platform=macOS' \
-    -derivedDataPath build/dd -archivePath "$archive" -quiet "${sign_flags[@]}"
-
-echo "==> Exporting"
+sign_flags=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=$identity" DEVELOPMENT_TEAM=$TEAM CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO)
 if $local_only; then
-    # A local build keeps the archive's Apple Development signature.
-    options="$out/ExportOptions-skip.plist"
-    cp scripts/ExportOptions.plist "$options"
-    plutil -replace method -string mac-application "$options"
-    plutil -remove signingCertificate "$options"
-    plutil -remove signingStyle "$options"
+    # An archive rebuilds everything; a plain Release build reuses build/dd, so small changes take seconds.
+    echo "==> Building (Release)"
+    xcodebuild build -project Letterbox.xcodeproj -scheme "$SCHEME" -configuration Release -destination 'generic/platform=macOS' \
+        -derivedDataPath build/dd -quiet "${sign_flags[@]}"
+    mkdir -p "$export_dir"
+    ditto build/dd/Build/Products/Release/Letterbox.app "$export_dir/Letterbox.app"
 else
-    options=scripts/ExportOptions.plist
+    echo "==> Archiving (Release)"
+    sign_flags+=("OTHER_CODE_SIGN_FLAGS=--timestamp")
+    xcodebuild archive -project Letterbox.xcodeproj -scheme "$SCHEME" -configuration Release -destination 'generic/platform=macOS' \
+        -derivedDataPath build/dd -archivePath "$archive" -quiet "${sign_flags[@]}"
+    echo "==> Exporting"
+    xcodebuild -exportArchive -archivePath "$archive" -exportPath "$export_dir" -exportOptionsPlist scripts/ExportOptions.plist -quiet
 fi
-xcodebuild -exportArchive -archivePath "$archive" -exportPath "$export_dir" -exportOptionsPlist "$options" -quiet
 app="$export_dir/Letterbox.app"
 [[ -d "$app" ]] || fail "the export didn't produce $app."
 
@@ -149,12 +148,18 @@ if $local_only; then
     echo "==> Verifying"
     codesign --verify --deep --strict --verbose=2 "$app"
     if $install; then
+        running=false
         if pgrep -fq "^/Applications/Letterbox.app/Contents/MacOS/Letterbox"; then
-            fail "Letterbox is running from /Applications. Quit it and run the script again." "The new build is in $root/$app."
+            running=true
+            echo "==> Quitting Letterbox"
+            osascript -e 'tell application "/Applications/Letterbox.app" to quit' >/dev/null
+            for _ in $(seq 50); do pgrep -fq "^/Applications/Letterbox.app/Contents/MacOS/Letterbox" || break; sleep 0.2; done
+            pgrep -fq "^/Applications/Letterbox.app/Contents/MacOS/Letterbox" && fail "Letterbox didn't quit within 10 seconds." "The new build is in $root/$app."
         fi
         echo "==> Installing in /Applications"
         rm -rf /Applications/Letterbox.app
         ditto "$app" /Applications/Letterbox.app
+        if $running; then open /Applications/Letterbox.app; fi
         echo "==> Done: /Applications/Letterbox.app ($version, build $build)"
     else
         echo "==> Done: $root/$app"

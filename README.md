@@ -37,7 +37,7 @@ To run the tests:
 xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMac -derivedDataPath build/dd test
 ```
 
-`scripts/release.sh` builds a signed Release copy and installs it in `/Applications`. Pass `--notarize` for a build that runs on other Macs.
+`scripts/release.sh` builds a signed Release copy from a cache and installs it in `/Applications`, restarting Letterbox if it was running. Pass `--notarize` for a full, notarized build that runs on other Macs.
 
 ## Configuration
 
