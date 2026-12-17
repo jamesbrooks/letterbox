@@ -10,10 +10,10 @@ public enum GmailError: Error, Equatable, Sendable {
 extension GmailError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .notFound: "Gmail couldn't find that item."
-        case .rateLimited: "Gmail is limiting requests. Letterbox will try again shortly."
-        case .http(let status, let message): "Gmail returned \(status): \(message)"
-        case .decoding(let detail): "Gmail sent a response Letterbox couldn't read (\(detail))."
+        case .notFound: "The server couldn't find that item."
+        case .rateLimited: "The server is limiting requests. Letterbox will try again shortly."
+        case .http(let status, let message): "The server returned \(status): \(message)"
+        case .decoding(let detail): "Letterbox couldn't read the server's response (\(detail))."
         }
     }
 }

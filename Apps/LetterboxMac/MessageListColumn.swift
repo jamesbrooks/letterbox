@@ -45,6 +45,7 @@ struct MessageListColumn: View {
                 }
                 .foregroundStyle(filtering ? theme.color(.accent) : theme.color(.secondaryText))
             }
+            .overlay(alignment: .bottom) { ListProgressBar(progress: mail?.listProgress, accent: theme.color(.accent)) }
 
             if let mail, mail.isSearching {
                 SearchScopeBar(mail: mail)
@@ -74,7 +75,7 @@ struct MessageListColumn: View {
         if mail.isSearching {
             let results = "\(mail.listCount) \(mail.listCount == 1 ? "result" : "results")"
             switch mail.gmailSearch {
-            case .searching: return results + " · Searching Gmail…"
+            case .searching: return results + " · Searching older mail…"
             case .failed(let reason): return results + " · " + reason
             default: return results
             }
@@ -94,7 +95,7 @@ struct MessageListColumn: View {
             } else if mail.isSearching {
                 EmptyState(title: mail.gmailSearch == .searching || mail.gmailSearch == .idle ? "Searching…" : "No Results", detail: "")
             } else if mail.isLoadingList || (mail.accounts.contains { $0.isSyncing } && mail.listCount == 0) {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Color.clear
             } else if mail.accounts.allSatisfy({ $0.status == .signedOut }) {
                 EmptyState(title: "No Accounts Signed In", detail: "Click Sign In next to an account in the sidebar.")
             } else {

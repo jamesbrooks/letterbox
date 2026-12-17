@@ -65,7 +65,12 @@ struct MessageListView: View {
         .toolbarTitleDisplayMode(.inlineLarge)
         .navigationBarBackButtonHidden(isEditing)
         .toolbar { toolbar }
-        .safeAreaInset(edge: .top) { Banners(app: app, mail: mail) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                ListProgressBar(progress: mail.selection == selection ? mail.listProgress : nil, accent: theme.color(.accent))
+                Banners(app: app, mail: mail)
+            }
+        }
         .onChange(of: mail.rowIDs) { _, rows in
             if !selected.isEmpty { selected.formIntersection(rows) }
             if !leaving.isEmpty, !rows.contains(where: leaving.contains) { leaving = [] }
@@ -158,7 +163,7 @@ struct MessageListView: View {
         } else if !mail.isConfigured {
             ContentUnavailableView("Not Connected to Google", systemImage: "key", description: Text("Letterbox needs the iPhone's Google OAuth client ID. Put GOOGLE_IOS_CLIENT_ID in Config/Local.xcconfig and rebuild."))
         } else if mail.isLoadingList || (mail.accounts.contains { $0.isSyncing } && mail.listCount == 0) {
-            ProgressView()
+            Color.clear
         } else if mail.accounts.allSatisfy({ $0.status == .signedOut }) {
             ContentUnavailableView("No Accounts Signed In", systemImage: "person.crop.circle", description: Text("Sign in from Mailboxes or Settings."))
         } else {

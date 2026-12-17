@@ -233,7 +233,7 @@ extension MailStore {
         } catch {
             guard search?.generation == generation else { return }
             Log.ui.error("Gmail search failed: \(error.localizedDescription, privacy: .public)")
-            gmailSearch = .failed(error.isOffline ? "Gmail search needs a connection." : error.localizedDescription)
+            gmailSearch = .failed(error.isOffline ? "Searching older mail needs a connection." : error.localizedDescription)
         }
     }
 }

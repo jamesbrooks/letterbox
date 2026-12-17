@@ -383,6 +383,17 @@ public final class MailCache: Sendable {
         }
     }
 
+    /// Several accounts' threads in one write, so a list built from them changes once.
+    public func replaceThreads(byAccount: [String: [GmailThread]]) throws {
+        guard byAccount.values.contains(where: { !$0.isEmpty }) else { return }
+        try writer.write { db in
+            for (accountID, threads) in byAccount where !threads.isEmpty {
+                for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+                try Self.overlayPending(db, accountID: accountID)
+            }
+        }
+    }
+
     /// Deletes and refetched threads land in one write, so a replaced message (an updated draft) never briefly disappears.
     public func applyHistory(deleting messageIDs: [String], replacing threads: [GmailThread], for accountID: String) throws {
         guard !messageIDs.isEmpty || !threads.isEmpty else { return }
@@ -436,6 +447,13 @@ public final class MailCache: Sendable {
         }
     }
 
+    public func messages(threadIDs: [String], accountID: String) throws -> [CachedMessage] {
+        guard !threadIDs.isEmpty else { return [] }
+        return try writer.read { db in
+            try CachedMessage.filter(Column("accountID") == accountID && threadIDs.contains(Column("threadID"))).fetchAll(db)
+        }
+    }
+
     public func messages(_ messageIDs: [String], accountID: String) throws -> [CachedMessage] {
         try writer.read { db in
             try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).fetchAll(db)
@@ -471,7 +489,8 @@ public final class MailCache: Sendable {
     }
 
     /// Keeps threads with a window label, newest first, until `limit` messages, plus threads opened in the last week; deletes the rest.
-    public func prune(accountID: String, limit: Int, now: Date = .now) throws {
+    /// Keeps the newest `limit` messages' worth of window threads, plus each pinned label's newest `perLabel` threads.
+    public func prune(accountID: String, limit: Int, pinned: Set<String> = [], perLabel: Int = 50, now: Date = .now) throws {
         try writer.write { db in
             let messages = try CachedMessage.filter(Column("accountID") == accountID).fetchAll(db)
             let byThread = Dictionary(grouping: messages, by: \.threadID)
@@ -484,6 +503,12 @@ public final class MailCache: Sendable {
             for entry in ranked where total < limit {
                 keep.insert(entry.thread)
                 total += entry.count
+            }
+            for label in pinned {
+                let newest = byThread.compactMap { thread, messages in
+                    messages.contains { $0.labelIDs.contains(label) } ? (thread, messages.map(\.date).max()!) : nil
+                }
+                keep.formUnion(newest.sorted { $0.1 > $1.1 }.prefix(perLabel).map(\.0))
             }
             let drop = Set(byThread.keys).subtracting(keep)
             guard !drop.isEmpty else { return }

@@ -23,7 +23,7 @@ extension View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("This marks them read in Gmail and can't be undone.")
+            Text("This can't be undone.")
         }
     }
 }

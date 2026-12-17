@@ -18,6 +18,8 @@ public actor SyncEngine {
     private let concurrency: Int
     private var progress: (@Sendable (_ messages: Int, _ limit: Int) -> Void)?
     private var arrivals: [String] = []
+    private var pinned: Set<String> = []
+    private var filledPinned: Set<String> = []
 
     public init(accountID: String, client: GmailClient, cache: MailCache, limit: Int, firstPageSize: Int = 25, pageSize: Int = 100, concurrency: Int = 4) {
         self.accountID = accountID
@@ -31,6 +33,12 @@ public actor SyncEngine {
 
     public func setLimit(_ limit: Int) {
         self.limit = limit
+    }
+
+    /// User labels kept in the cache like the window: the favourite folders' labels.
+    public func setPinnedLabels(_ labelIDs: Set<String>) {
+        pinned = labelIDs
+        filledPinned.formIntersection(labelIDs)
     }
 
     /// Reports how far the first fill of the recent window has got.
@@ -54,6 +62,7 @@ public actor SyncEngine {
             outcome = try await refreshWindow()
         }
         if case .refreshed = outcome { arrivals = [] }
+        try await fillPinned()
         try await refreshUnreadCount()
         try await refreshLabelCounts()
         return outcome
@@ -104,7 +113,7 @@ public actor SyncEngine {
         } while pageToken != nil && total < limit
 
         try cache.deleteThreads(notIn: seen, for: accountID)
-        try cache.prune(accountID: accountID, limit: limit)
+        try cache.prune(accountID: accountID, limit: limit, pinned: pinned)
         try cache.setHistoryID(profile.historyId, for: accountID)
         try cache.setWindowComplete(for: accountID)
         Log.sync.info("Refreshed \(seen.count) threads for \(self.accountID, privacy: .public)")
@@ -132,7 +141,7 @@ public actor SyncEngine {
         return total
     }
 
-    private func fetchThreads(_ ids: [String], using client: GmailClient? = nil) async throws -> [GmailThread] {
+    private func fetchThreads(_ ids: [String], using client: GmailClient? = nil, onFetched: (@Sendable () -> Void)? = nil) async throws -> [GmailThread] {
         guard !ids.isEmpty else { return [] }
         let client = client ?? self.client
         let fetchOne: @Sendable (String) async throws -> GmailThread = { id in
@@ -152,6 +161,7 @@ public actor SyncEngine {
             }
             while let result = try await group.next() {
                 results.append(result)
+                onFetched?()
                 if next < ids.count {
                     let id = ids[next]
                     group.addTask { try await fetchOne(id) }
@@ -176,7 +186,8 @@ public actor SyncEngine {
         let cachedThreads = Set(try cache.threadMessageCounts(for: accountID).keys)
         var affected = Set<String>()
         var deleted: [String] = []
-        let relevant = { (labels: [String]?) in (labels ?? []).contains(where: Self.windowLabels.contains) }
+        let kept = Self.windowLabels.union(pinned)
+        let relevant = { (labels: [String]?) in (labels ?? []).contains(where: kept.contains) }
 
         for record in records {
             for added in record.messagesAdded ?? [] where (added.message.labelIds ?? []).contains("INBOX") && !arrivals.contains(added.message.id) {
@@ -199,7 +210,7 @@ public actor SyncEngine {
         try cache.applyHistory(deleting: deleted, replacing: threads, for: accountID)
         if !records.isEmpty {
             try cache.replaceLabels(try await client.labels(), for: accountID)
-            try cache.prune(accountID: accountID, limit: limit)
+            try cache.prune(accountID: accountID, limit: limit, pinned: pinned)
         }
         try cache.setHistoryID(latest, for: accountID)
         return .incremental(changedThreads: affected.count, deletedMessages: deleted.count)
@@ -207,11 +218,6 @@ public actor SyncEngine {
 }
 
 extension SyncEngine {
-    /// Newest threads for a label outside the cached window (user labels, Spam, Bin); not stored.
-    public func fetchLabel(_ labelID: String, maxThreads: Int = 50) async throws -> [CachedMessage] {
-        try await fetchLabelPage(labelID, maxThreads: maxThreads).messages
-    }
-
     /// Marks every unread message under a label read on Gmail, loaded or not; returns how many it changed.
     public func markAllRead(labelID: String) async throws -> Int {
         var ids: [String] = []
@@ -225,10 +231,39 @@ extension SyncEngine {
         return ids.count
     }
 
-    /// One page of a label's threads, newest first, with the token for the next page; nil once the label has run out.
-    public func fetchLabelPage(_ labelID: String, pageToken: String? = nil, maxThreads: Int = 50) async throws -> (messages: [CachedMessage], nextPageToken: String?) {
+    /// One page of a label's threads, newest first; threads cached at the same history id are read from the cache, not fetched.
+    public func fetchLabelPage(_ labelID: String, pageToken: String? = nil, maxThreads: Int = 50, progress: (@Sendable (_ fetched: Int, _ total: Int) -> Void)? = nil) async throws -> LabelPage {
         let list = try await client.threads(labelIDs: [labelID], pageToken: pageToken, maxResults: maxThreads)
-        let threads = try await fetchThreads((list.threads ?? []).map(\.id))
-        return (threads.flatMap { thread in (thread.messages ?? []).map { CachedMessage(accountID: accountID, message: $0) } }, list.nextPageToken)
+        let known = try cache.threadHistoryIDs(for: accountID)
+        let threads = list.threads ?? []
+        let reused = threads.filter { $0.historyId != nil && known[$0.id] == $0.historyId }.map(\.id)
+        let needed = threads.map(\.id).filter { !reused.contains($0) }
+        progress?(0, needed.count)
+        let count = Locked(0)
+        let fetched = try await fetchThreads(needed) {
+            let done = count.withLock { $0 += 1; return $0 }
+            progress?(done, needed.count)
+        }
+        let messages = try cache.messages(threadIDs: reused, accountID: accountID) + fetched.flatMap { thread in (thread.messages ?? []).map { CachedMessage(accountID: accountID, message: $0) } }
+        return LabelPage(messages: messages, fetched: fetched, nextPageToken: list.nextPageToken)
     }
+
+    /// Caches the newest page of each pinned label once per run; history sync keeps them current after that.
+    private func fillPinned() async throws {
+        let unfilled = pinned.subtracting(filledPinned).sorted()
+        guard !unfilled.isEmpty else { return }
+        for labelID in unfilled {
+            let page = try await fetchLabelPage(labelID)
+            try cache.replaceThreads(page.fetched, for: accountID)
+            filledPinned.insert(labelID)
+        }
+        try cache.prune(accountID: accountID, limit: limit, pinned: pinned)
+    }
+}
+
+public struct LabelPage: Sendable {
+    public var messages: [CachedMessage]
+    /// Threads fetched fresh, for storing when the label is cached.
+    public var fetched: [GmailThread]
+    public var nextPageToken: String?
 }

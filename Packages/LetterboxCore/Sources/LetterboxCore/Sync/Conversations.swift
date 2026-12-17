@@ -84,10 +84,13 @@ public struct MailSnapshot: Sendable {
     public static let empty = MailSnapshot(messages: [])
 
     public let messageCount: Int
+    /// Every cached message, for labels kept in the cache.
+    public let messages: [CachedMessage]
     private let mailboxes: [Mailbox: [Conversation]]
 
     public init(messages: [CachedMessage]) {
         messageCount = messages.count
+        self.messages = messages
         var mailboxes: [Mailbox: [Conversation]] = [:]
         for mailbox in Mailbox.allCases {
             mailboxes[mailbox] = Conversation.build(from: messages, labelID: mailbox.labelID)

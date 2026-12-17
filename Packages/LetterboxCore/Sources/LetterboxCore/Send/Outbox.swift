@@ -342,7 +342,7 @@ public actor Outbox {
             return .done
         }
         guard Self.isTransient(error), item.attempts + 1 < Self.maxAttempts else {
-            let prefix = item.accepted ? "Sent, but the copy for Gmail's Sent couldn't be saved: " : ""
+            let prefix = item.accepted ? "Sent, but a copy couldn't be saved to Sent: " : ""
             return fail(item, prefix + error.localizedDescription)
         }
         item.attempts += 1

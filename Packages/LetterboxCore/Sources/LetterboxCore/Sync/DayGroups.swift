@@ -12,7 +12,7 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         case .previous7Days: "Previous 7 Days"
         case .previous30Days: "Previous 30 Days"
         case .older: "Older"
-        case .gmailResults: "Older results from Gmail"
+        case .gmailResults: "Older results"
         }
     }
 

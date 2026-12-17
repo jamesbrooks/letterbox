@@ -3,6 +3,8 @@ import GRDB
 import Observation
 
 public enum AccountStatus: Equatable, Sendable {
+    var isFilling: Bool { if case .filling = self { true } else { false } }
+
     case signedOut
     case signingIn
     case syncing
@@ -104,7 +106,9 @@ public final class MailStore {
     public private(set) var labelCounts: [String: [String: LabelCount]] = [:]
     private var localListUnread = 0
     public private(set) var isOffline = false
+    /// The list is waiting on a load; cached rows, if any, stay on screen meanwhile.
     public private(set) var isLoadingList = false
+    private var labelProgress = 0.0
     /// Fetching the next page of a label or folder as the list reaches its end.
     public private(set) var isLoadingMore = false
     /// Where Gmail's next page starts for each live label that has more.
@@ -164,6 +168,8 @@ public final class MailStore {
     @ObservationIgnored var config = AppConfig()
     @ObservationIgnored private var grouping = DayGrouping()
     @ObservationIgnored private var labelMessages: [CachedMessage] = []
+    @ObservationIgnored private var labelFetch: [AccountLabel: (done: Int, total: Int)] = [:]
+    @ObservationIgnored private var pinnedByAccount: [String: Set<String>] = [:]
     @ObservationIgnored private var observation: Task<Void, Never>?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var labelTask: Task<Void, Never>?
@@ -234,6 +240,7 @@ public final class MailStore {
             }
         }
         if pollChanged || poller == nil { startPolling() }
+        updatePinnedLabels()
         configurePush()
     }
 
@@ -302,6 +309,7 @@ public final class MailStore {
                 for try await lists in observation.values(in: services.cache.writer) {
                     guard let self else { return }
                     for (id, list) in zip(ids, lists) { self.update(id) { $0.labels = list } }
+                    self.updatePinnedLabels()
                 }
             } catch {
                 Log.sync.error("Label observation stopped: \(error.localizedDescription, privacy: .public)")
@@ -646,7 +654,7 @@ public final class MailStore {
         case .sent(let accountID):
             requestSync(accountID)
         case .failed(let name, let reason, let accountID, let reverted):
-            notice = "Gmail didn't accept \(name.lowercased()), so it was undone. \(reason)"
+            notice = "Couldn't \(name.lowercased()), so it was undone. \(reason)"
             applyInMemory([accountID: reverted])
         }
     }
@@ -709,7 +717,10 @@ public final class MailStore {
         guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { return }
         var account = accounts[index]
         change(&account)
-        if account != accounts[index] { accounts[index] = account }
+        guard account != accounts[index] else { return }
+        let fillChanged = account.status != accounts[index].status && (account.status.isFilling || accounts[index].status.isFilling)
+        accounts[index] = account
+        if fillChanged, liveLabels.isEmpty { rebuildList() }
     }
 
     // MARK: List
@@ -743,6 +754,45 @@ public final class MailStore {
         case .folder(_, let labels): labels
         default: []
         }
+    }
+
+    /// The favourite folders' labels, which sync keeps in the cache.
+    private var pinnedLabels: [AccountLabel] {
+        config.sidebar.favourites.flatMap { favourite -> [AccountLabel] in
+            if case .folder(let folder) = favourite { folder.labels(in: accounts) } else { [] }
+        }
+    }
+
+    /// Whether the label or folder being viewed is cached, so it shows before any network.
+    private var listIsCached: Bool {
+        !liveLabels.isEmpty && liveLabels.allSatisfy { pinnedByAccount[$0.accountID]?.contains($0.label.id) == true }
+    }
+
+    private func updatePinnedLabels() {
+        guard let services else { return }
+        let pinned = Dictionary(grouping: pinnedLabels, by: \.accountID).mapValues { Set($0.map(\.label.id)) }
+        guard pinned != pinnedByAccount else { return }
+        pinnedByAccount = pinned
+        for account in accounts {
+            let service = services.service(for: account.id, limit: config.sync.recentMessages)
+            let ids = pinned[account.id] ?? []
+            Task {
+                await service.engine.setPinnedLabels(ids)
+                if syncableAccountIDs.contains(account.id) { requestSync(account.id) }
+            }
+        }
+    }
+
+    /// How far the list's load has got, 0 to 1; nil when the list isn't waiting on anything.
+    public var listProgress: Double? {
+        guard search == nil else { return nil }
+        if isLoadingList { return labelProgress }
+        guard liveLabels.isEmpty else { return nil }
+        let fills = accounts.compactMap { account -> (Int, Int)? in
+            if case .filling(let messages, let limit) = account.status { (messages, limit) } else { nil }
+        }
+        guard !fills.isEmpty else { return nil }
+        return Double(fills.reduce(0) { $0 + $1.0 }) / Double(max(fills.reduce(0) { $0 + $1.1 }, 1))
     }
 
     public func unreadCount(_ mailbox: Mailbox, accountID: String? = nil) -> Int {
@@ -810,8 +860,8 @@ public final class MailStore {
         listSelection.clear()
         keepVisible = []
         if !liveLabels.isEmpty, services != nil {
-            sections = []
             isLoadingList = true
+            if listIsCached { rebuildList() } else { sections = [] }
             fetchPages(of: liveLabels)
             return
         }
@@ -837,21 +887,39 @@ public final class MailStore {
 
     private func fetchPages(of labels: [AccountLabel]) {
         guard let services else { return }
+        let cached = listIsCached
+        labelFetch = [:]
+        labelProgress = 0
+        let report: @Sendable (AccountLabel, Int, Int) -> Void = { [weak self] label, done, total in
+            Task { @MainActor in self?.fetchProgressed(label, done: done, total: total) }
+        }
         let fetches = labels.map { ($0, services.service(for: $0.accountID, limit: config.sync.recentMessages).engine, labelTokens[$0]) }
         labelTask = Task { [weak self] in
-            let pages = await withTaskGroup(of: (AccountLabel, [CachedMessage], String?)?.self) { group in
+            let pages = await withTaskGroup(of: (AccountLabel, LabelPage, Bool)?.self) { group in
                 for (label, engine, token) in fetches {
-                    group.addTask { (try? await engine.fetchLabelPage(label.label.id, pageToken: token)).map { (label, $0.messages, $0.nextPageToken) } }
+                    group.addTask {
+                        let page = try? await engine.fetchLabelPage(label.label.id, pageToken: token) { report(label, $0, $1) }
+                        return page.map { (label, $0, token == nil) }
+                    }
                 }
-                var all: [(AccountLabel, [CachedMessage], String?)] = []
+                var all: [(AccountLabel, LabelPage, Bool)] = []
                 for await page in group { if let page { all.append(page) } }
                 return all
             }
             guard let self, !Task.isCancelled else { return }
+            let stored = pages.filter { cached && $0.2 }
+            if !stored.isEmpty {
+                let byAccount = Dictionary(grouping: stored, by: \.0.accountID).mapValues { $0.flatMap(\.1.fetched) }
+                let cache = services.cache
+                await Task.detached { try? cache.replaceThreads(byAccount: byAccount) }.value
+                guard !Task.isCancelled else { return }
+            }
             var seen = Set(self.labelMessages.map { "\($0.accountID)/\($0.messageID)" })
-            for (label, messages, token) in pages {
-                self.labelMessages += messages.filter { seen.insert("\($0.accountID)/\($0.messageID)").inserted }
-                self.labelTokens[label] = token
+            for (label, page, first) in pages {
+                if !(cached && first) {
+                    self.labelMessages += page.messages.filter { seen.insert("\($0.accountID)/\($0.messageID)").inserted }
+                }
+                self.labelTokens[label] = page.nextPageToken
             }
             self.isLoadingList = false
             self.isLoadingMore = false
@@ -859,19 +927,41 @@ public final class MailStore {
         }
     }
 
+    private func fetchProgressed(_ label: AccountLabel, done: Int, total: Int) {
+        guard isLoadingList, liveLabels.contains(label) else { return }
+        labelFetch[label] = (done, total)
+        let totals = labelFetch.values.reduce((0, 0)) { ($0.0 + $1.done, $0.1 + $1.total) }
+        labelProgress = totals.1 == 0 ? 0 : Double(totals.0) / Double(totals.1)
+    }
+
     /// The live labels' conversations newest first, cut at the frontier: the newest of the oldest dates among labels with more to fetch, so a later page never lands above rows already shown.
     private func liveConversations() -> (conversations: [Conversation], frontier: Date?, oldest: [AccountLabel: Date]) {
         var seen = Set<String>()
         var oldest: [AccountLabel: Date] = [:]
         var all: [Conversation] = []
+        var source = labelMessages
+        if listIsCached {
+            let ids = Set(liveLabels.map(\.accountID))
+            let fetched = Set(labelMessages.map { "\($0.accountID)/\($0.messageID)" })
+            source += snapshot.messages.filter { ids.contains($0.accountID) && !fetched.contains("\($0.accountID)/\($0.messageID)") }
+        }
         for label in liveLabels {
-            let list = Conversation.build(from: labelMessages, labelID: label.label.id, accountIDs: [label.accountID])
+            let list = Conversation.build(from: source, labelID: label.label.id, accountIDs: [label.accountID])
             oldest[label] = list.map(\.date).min()
             all += list.filter { seen.insert($0.id).inserted }
         }
         let frontier = labelTokens.keys.compactMap { oldest[$0] }.max()
         let shown = all.filter { conversation in frontier.map { conversation.date >= $0 } ?? true }
         return (shown.sorted { $0.date > $1.date }, frontier, oldest)
+    }
+
+    /// During a first fill the list waits for each filling account's first page, then shows rows only down to the oldest each has, so the fill never adds rows above ones on screen.
+    private func heldForFill(_ list: [Conversation]) -> [Conversation] {
+        let filling = accounts.filter(\.status.isFilling)
+        guard !filling.isEmpty else { return list }
+        if filling.contains(where: { if case .filling(0, _) = $0.status { true } else { false } }) { return [] }
+        let frontier = filling.compactMap { account in list.filter { $0.accountID == account.id }.map(\.date).min() }.max()
+        return frontier.map { date in list.filter { $0.date >= date } } ?? list
     }
 
     func rebuildList() {
@@ -882,8 +972,8 @@ public final class MailStore {
             older = search.olderConversations()
         } else {
             switch selection {
-            case .unified(let mailbox): conversations = snapshot.conversations(mailbox, accountID: nil)
-            case .account(let id, let mailbox): conversations = snapshot.conversations(mailbox, accountID: id)
+            case .unified(let mailbox): conversations = heldForFill(snapshot.conversations(mailbox, accountID: nil))
+            case .account(let id, let mailbox): conversations = heldForFill(snapshot.conversations(mailbox, accountID: id))
             case .label, .folder: conversations = liveConversations().conversations
             }
         }

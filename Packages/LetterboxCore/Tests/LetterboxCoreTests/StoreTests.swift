@@ -202,6 +202,56 @@ struct StoreTests {
         #expect(store.notice == nil)
     }
 
+    @Test func aFavouriteFolderIsCachedShowsAtOnceAndRefreshesWithoutRefetching() async throws {
+        server.addAccount("me@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_4", name: "PRs")])
+        server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "PRs")])
+        server.add(FakeGmailServer.Message(id: "p1", labelIDs: ["Label_4"], subject: "Review #1", date: .now.addingTimeInterval(-60)), to: "me@example.com")
+        server.add(FakeGmailServer.Message(id: "w1", labelIDs: ["Label_9", "UNREAD"], subject: "Review #2", date: .now), to: "work@example.com")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
+        let folder = AppConfig.Folder(name: "Pull Requests", labels: [AppConfig.LabelReference(accountID: "personal", name: "PRs"), AppConfig.LabelReference(accountID: "work", name: "PRs")])
+        var config = config
+        config.accounts.append(AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com"))
+        config.sidebar.favourites = [.mailbox(.inbox), .folder(folder)]
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { Set(store.snapshot.messages.map(\.messageID)).isSuperset(of: ["p1", "w1"]) })
+        try services.cache.prune(accountID: "work", limit: 0, pinned: ["Label_9"])
+        #expect(try services.cache.message("w1", accountID: "work") != nil, "pruning keeps a pinned label's newest threads")
+
+        server.resetRequests()
+        store.selection = try #require(folder.selection(in: store.accounts))
+        #expect(store.listCount == 2, "cached rows show before any network")
+        #expect(store.listProgress != nil)
+        #expect(await waitUntil { !store.isLoadingList })
+        #expect(store.listProgress == nil)
+        #expect(store.listCount == 2)
+        #expect(!server.requests.contains { $0.url?.path.contains("/threads/") == true }, "unchanged threads aren't fetched again")
+    }
+
+    @Test func aLiveLabelReportsProgressAndShowsItsRowsTogether() async throws {
+        server.addAccount("me@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_1", name: "Busy")])
+        for index in 0 ..< 8 {
+            server.add(FakeGmailServer.Message(id: "b\(index)", labelIDs: ["Label_1"], subject: "Busy \(index)", date: .now.addingTimeInterval(-Double(index) * 60)), to: "me@example.com")
+        }
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { store.accounts.first?.labels.contains { $0.id == "Label_1" } == true && store.accounts.first?.status == .ready })
+
+        store.selection = .label("personal", GmailLabel(id: "Label_1", name: "Busy"))
+        #expect(store.listProgress == 0)
+        #expect(store.sections.isEmpty)
+        var counts: [Int] = []
+        while store.isLoadingList {
+            counts.append(store.listCount)
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(counts.allSatisfy { $0 == 0 }, "no rows until the whole page is in")
+        #expect(store.listCount == 8)
+        #expect(store.listProgress == nil)
+    }
+
     @Test func markAllReadPutsBackWhatItPredictedWhenGmailRefuses() async throws {
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
         let store = MailStore(services: services)
