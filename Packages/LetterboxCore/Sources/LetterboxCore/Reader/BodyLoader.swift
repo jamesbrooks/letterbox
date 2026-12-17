@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 public enum ImageAllowance: Sendable {
     case message, sender
@@ -127,11 +128,58 @@ public struct BodyLoader: Sendable {
     @concurrent public func download(_ attachment: AttachmentInfo, of message: CachedMessage) async throws -> URL {
         guard let client = clients(message.accountID), let attachmentID = attachment.attachmentID else { throw GmailError.notFound }
         let data = try await client.attachment(messageID: message.messageID, attachmentID: attachmentID)
+        return try Self.writeTemporary(data, named: attachment.filename, mimeType: attachment.mimeType, for: message)
+    }
+
+    /// Writes an image a page showed to a temporary file, named as its attachment when it is one; web images are fetched again.
+    @concurrent public func imageFile(source: String, contentID: String?, of message: CachedMessage) async throws -> URL {
+        guard let url = URL(string: source), let scheme = url.scheme?.lowercased() else { throw URLError(.unsupportedURL) }
+        switch scheme {
+        case "data":
+            let mimeType = String(source.dropFirst(5).prefix { $0 != ";" && $0 != "," })
+            let attachment = try contentID.flatMap { id in
+                try cache.body(messageID: message.messageID, accountID: message.accountID)?.attachments.first { $0.contentID == id }
+            }
+            return try Self.writeTemporary(try Data(contentsOf: url), named: attachment?.filename ?? "Image", mimeType: attachment?.mimeType ?? mimeType, for: message)
+        case "http", "https":
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.finishTasksAndInvalidate() }
+            let (data, response) = try await session.data(from: url)
+            if let http = response as? HTTPURLResponse, !(200 ..< 300).contains(http.statusCode) { throw URLError(.badServerResponse) }
+            let name = url.lastPathComponent.isEmpty || url.lastPathComponent == "/" ? "Image" : url.lastPathComponent
+            return try Self.writeTemporary(data, named: name, mimeType: response.mimeType ?? "", for: message)
+        default:
+            throw URLError(.unsupportedURL)
+        }
+    }
+
+    static func writeTemporary(_ data: Data, named filename: String, mimeType: String, for message: CachedMessage) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appending(path: "Letterbox/\(message.messageID)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let name = attachment.filename.replacingOccurrences(of: "/", with: "-")
-        let url = folder.appending(path: name.isEmpty ? "attachment" : name)
+        let url = folder.appending(path: fileName(filename, mimeType: mimeType))
         try data.write(to: url, options: .atomic)
         return url
+    }
+
+    /// A safe file name, given the extension its type implies when it has none.
+    static func fileName(_ filename: String, mimeType: String) -> String {
+        var name = filename.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        if name.isEmpty { name = "attachment" }
+        if (name as NSString).pathExtension.isEmpty, let ext = UTType(mimeType: mimeType)?.preferredFilenameExtension { name += ".\(ext)" }
+        return name
+    }
+
+    /// Copies a file into a folder, numbering the name as Finder does when one is already there.
+    public static func copy(_ file: URL, into folder: URL) throws -> URL {
+        let base = file.deletingPathExtension().lastPathComponent
+        let ext = file.pathExtension
+        var destination = folder.appending(path: file.lastPathComponent)
+        var number = 2
+        while FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
+            destination = folder.appending(path: ext.isEmpty ? "\(base) \(number)" : "\(base) \(number).\(ext)")
+            number += 1
+        }
+        try FileManager.default.copyItem(at: file, to: destination)
+        return destination
     }
 }

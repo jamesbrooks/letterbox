@@ -416,6 +416,7 @@ final class ReaderWebViewPool {
     func give(_ view: ReaderWebView) {
         view.navigationDelegate = nil
         view.onWidthChange = nil
+        view.onImage = nil
         view.removeFromSuperview()
         if let page = view.page {
             recycle(recent.put(view, for: page, now: .now))
@@ -467,6 +468,9 @@ struct MessageWebView: NSViewRepresentable {
             guard let webView else { return }
             coordinator?.measure(webView)
         }
+        webView.onImage = { [weak coordinator = context.coordinator] image, action in
+            coordinator?.handle(image, action)
+        }
         slot.addSubview(webView)
         context.coordinator.webView = webView
         return slot
@@ -512,6 +516,25 @@ struct MessageWebView: NSViewRepresentable {
             measure(webView)
         }
 
+        func handle(_ image: ReaderWebView.Image, _ action: ReaderWebView.ImageAction) {
+            guard let message = reader.messages.first(where: { $0.messageID == messageID }) else { return }
+            Task {
+                do {
+                    let file = try await reader.imageFile(source: image.source, contentID: image.contentID, of: message)
+                    switch action {
+                    case .open:
+                        NSWorkspace.shared.open(file)
+                    case .saveToDownloads:
+                        let downloads = try FileManager.default.url(for: .downloadsDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+                        let saved = try BodyLoader.copy(file, into: downloads)
+                        DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: saved.path(percentEncoded: false))
+                    }
+                } catch {
+                    NSApp.presentError(error)
+                }
+            }
+        }
+
         func measure(_ webView: WKWebView) {
             let id = messageID
             Task { @MainActor in
@@ -535,6 +558,48 @@ final class ReaderWebView: WKWebView {
     var page: Page?
     var onWidthChange: (() -> Void)?
     private var lastWidth: CGFloat = 0
+
+    struct Image {
+        var source: String
+        var contentID: String?
+    }
+
+    enum ImageAction {
+        case open, saveToDownloads
+    }
+
+    var onImage: ((Image, ImageAction) -> Void)?
+    /// Where the context menu was opened, in page coordinates.
+    private var menuPoint: CGPoint?
+    private static let replacedImageItems: Set<String> = ["WKMenuItemIdentifierOpenImageInNewWindow", "WKMenuItemIdentifierDownloadImage"]
+
+    /// WebKit's image items can't work here (pages can't navigate or download), so they become Mail's attachment items.
+    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
+        super.willOpenMenu(menu, with: event)
+        guard let first = menu.items.firstIndex(where: { Self.replacedImageItems.contains($0.identifier?.rawValue ?? "") }) else { return }
+        for item in menu.items where Self.replacedImageItems.contains(item.identifier?.rawValue ?? "") { menu.removeItem(item) }
+        let point = convert(event.locationInWindow, from: nil)
+        menuPoint = CGPoint(x: point.x, y: isFlipped ? point.y : bounds.height - point.y)
+        let open = NSMenuItem(title: "Open Attachment", action: #selector(openImage), keyEquivalent: "")
+        let save = NSMenuItem(title: "Save to Downloads Folder", action: #selector(saveImage), keyEquivalent: "")
+        for (offset, item) in [open, save].enumerated() {
+            item.target = self
+            menu.insertItem(item, at: min(first + offset, menu.items.count))
+        }
+    }
+
+    @objc private func openImage() { imageAtMenuPoint { [weak self] in self?.onImage?($0, .open) } }
+    @objc private func saveImage() { imageAtMenuPoint { [weak self] in self?.onImage?($0, .saveToDownloads) } }
+
+    private func imageAtMenuPoint(_ found: @escaping (Image) -> Void) {
+        guard let point = menuPoint else { return }
+        let script = "const img = document.elementFromPoint(x, y)?.closest('img'); return img ? [img.currentSrc || img.src, img.getAttribute('data-letterbox-cid') || ''] : null"
+        Task { @MainActor in
+            guard let result = try? await callAsyncJavaScript(script, arguments: ["x": point.x, "y": point.y], contentWorld: .defaultClient) as? [String],
+                  result.count == 2, !result[0].isEmpty else { return }
+            found(Image(source: result[0], contentID: result[1].isEmpty ? nil : result[1]))
+        }
+    }
 
     override func scrollWheel(with event: NSEvent) {
         if abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {

@@ -153,8 +153,10 @@ public enum BodyRenderer {
                             try element.removeAttr(attribute.getKey())
                         } else if lower.hasPrefix("cid:") {
                             let cid = String(value.dropFirst(4))
-                            if let data = inlineImages[cid] ?? inlineImages[cid.removingPercentEncoding ?? cid] {
+                            let key = inlineImages[cid] != nil ? cid : cid.removingPercentEncoding ?? cid
+                            if let data = inlineImages[key] {
                                 try element.attr(attribute.getKey(), data)
+                                try element.attr("data-letterbox-cid", key)
                             } else {
                                 try element.removeAttr(attribute.getKey())
                             }

@@ -108,4 +108,18 @@ final class MainFlowTests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertFalse(list.cells.containing(NSPredicate(format: "label CONTAINS %@", "Weekend plans")).firstMatch.exists)
     }
+
+    func testImagesOfferMailsAttachmentItems() {
+        waitForRows()
+        search("Your receipt")
+        openFirstResult(containing: "Your receipt")
+        let image = app.webViews.images["Mailhost"].firstMatch
+        XCTAssertTrue(image.waitForExistence(timeout: 5))
+        image.rightClick()
+        XCTAssertTrue(app.menuItems["Open Attachment"].waitForExistence(timeout: 2))
+        XCTAssertTrue(app.menuItems["Save to Downloads Folder"].exists)
+        XCTAssertFalse(app.menuItems["Download Image"].exists)
+        XCTAssertFalse(app.menuItems["Open Image in New Window"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+    }
 }

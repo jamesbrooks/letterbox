@@ -103,6 +103,21 @@ struct StoreTests {
 
         let file = try await services.bodyLoader.download(loaded.attachments[0], of: message)
         #expect(try Data(contentsOf: file) == Data([4]))
+
+        #expect(loaded.rendered.html.contains(#"data-letterbox-cid="logo@x""#))
+        server.resetRequests()
+        let image = try await services.bodyLoader.imageFile(source: "data:image/png;base64,AQID", contentID: "logo@x", of: message)
+        #expect(image.lastPathComponent == "logo.png")
+        #expect(try Data(contentsOf: image) == Data([1, 2, 3]))
+        #expect(server.requests.isEmpty)
+        let unnamed = try await services.bodyLoader.imageFile(source: "data:image/png;base64,AQID", contentID: nil, of: message)
+        #expect(unnamed.lastPathComponent == "Image.png")
+
+        let downloads = FileManager.default.temporaryDirectory.appending(path: "LetterboxDownloads-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        #expect(try BodyLoader.copy(image, into: downloads).lastPathComponent == "logo.png")
+        #expect(try BodyLoader.copy(image, into: downloads).lastPathComponent == "logo 2.png")
+        try? FileManager.default.removeItem(at: downloads)
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
