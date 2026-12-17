@@ -112,6 +112,11 @@ public enum ComposeHTML {
         return "<div>" + lines.map { $0.isEmpty ? "<br>" : BodyRenderer.linkify($0) }.joined(separator: "<br>") + "</div>"
     }
 
+    /// True when the HTML sets its own text or background colours, which only read well on a light page.
+    public static func setsOwnColours(_ html: String) -> Bool {
+        html.contains(/(?i)\b(bg)?color\s*=|(^|[\s;"'{])(color|background(-color)?)\s*:/)
+    }
+
     /// The editor's starting HTML for a reply: blank lines to type in, then the attribution and the quoted original.
     public static func replyBody(original: OriginalMessage, quoted: String) -> String {
         let name = original.from.map { $0.name.map { "\($0) <\(original.from!.address)>" } ?? $0.address } ?? "Unknown sender"

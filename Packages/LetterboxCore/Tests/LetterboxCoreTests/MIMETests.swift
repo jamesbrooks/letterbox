@@ -142,4 +142,12 @@ struct MIMETests {
         #expect(quoted.contains("https://example.com/t.png"))
         #expect(ComposeHTML.quotable(html: nil, text: "a < b\nline two", inlineImages: [:]) == "<div>a &lt; b<br>line two</div>")
     }
+
+    @Test func detectsSenderColours() {
+        #expect(ComposeHTML.setsOwnColours("<blockquote><span style=\"color:#222\">Sig</span></blockquote>"))
+        #expect(ComposeHTML.setsOwnColours("<font color=\"black\">Hi</font>"))
+        #expect(ComposeHTML.setsOwnColours("<table bgcolor=\"#fff\"></table>"))
+        #expect(ComposeHTML.setsOwnColours("<style>p { background-color: white }</style>"))
+        #expect(!ComposeHTML.setsOwnColours("<div><br></div><div>On 1 May, Ann wrote:</div><blockquote type=\"cite\"><div>Colour: blue</div></blockquote>"))
+    }
 }

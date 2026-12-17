@@ -15,7 +15,7 @@ final class ComposeSession {
 
     init(store: ComposeStore, theme: Theme) {
         self.store = store
-        squire = SquireEditor(initialHTML: store.initialHTML, theme: theme.composerVariables, focusOnLoad: !store.draft.to.isEmpty)
+        squire = SquireEditor(initialHTML: store.initialHTML, theme: theme.composerVariables(lightPage: ComposeHTML.setsOwnColours(store.initialHTML)), focusOnLoad: !store.draft.to.isEmpty)
         fallback = FallbackEditor(initialHTML: store.initialHTML)
         squire.onChange = { [weak store] in store?.edited() }
         squire.onAttachment = { [weak store] in store?.addAttachments([$0]) }
@@ -142,8 +142,13 @@ struct PasswordPrompt: Identifiable, Equatable {
 }
 
 extension Theme {
-    var composerVariables: [String: String] {
-        ["--text": self[.text].css, "--secondary": self[.secondaryText].css, "--accent": self[.accent].css, "--background": "transparent"]
+    /// A light page, like Mail's, when the draft carries the sender's own colours in a dark theme.
+    func composerVariables(lightPage: Bool) -> [String: String] {
+        guard lightPage, colorScheme == .dark else {
+            return ["--text": self[.text].css, "--secondary": self[.secondaryText].css, "--accent": self[.accent].css, "--background": "transparent"]
+        }
+        let light = ReaderPalette.light
+        return ["--text": light.text, "--secondary": light.secondaryText, "--accent": light.accent, "--background": self[.emailBackground].css, "color-scheme": "light"]
     }
 }
 
