@@ -2,18 +2,20 @@
 
 ![Letterbox showing a conversation in the unified inbox](.github/screenshot.png)
 
-A bespoke mail client for macOS. It puts one or more Gmail accounts in a single inbox and is set up through a TOML file.
+A bespoke mail client for macOS, with a companion iPhone app. It puts one or more Gmail accounts in a single inbox and is set up through a TOML file.
 
 It stays light. With two accounts loaded it idles at ~70 MB of memory and averages ~0.3% CPU. Mail.app on the same two accounts used ~940 MB and ~2% CPU.
 
-- One unified inbox and Sent folder across all your accounts, with per-account labels
+- One unified inbox and Sent folder across all your accounts, with per-account labels and unread counts
+- Favourites and combined folders in the sidebar, which can merge labels from several accounts
 - Reads mail through the Gmail API, with a local cache and push updates through Pub/Sub
 - Conversation view that follows Mail's dark-mode colours
 - Compose, reply and forward with rich text, attachments, Gmail drafts and Undo Send
 - Sends through Gmail or any SMTP server, and replies from whichever catch-all alias the mail came to
-- Search across the local cache, with older results fetched from Gmail
+- Search across the local cache, with older results fetched from Gmail, and ⌘F to find text in a conversation
 - Mail.app keyboard shortcuts, which you can rebind
 - Themes and settings in plain TOML files that reload as you save them
+- An iPhone app for reading and triaging mail, sharing the same config, with an app badge kept current by a small push relay
 
 ## Build
 
@@ -23,7 +25,7 @@ You need Xcode and [mise](https://mise.jdx.dev). mise installs XcodeGen, which g
 mise trust && mise install
 cp Config/Local.xcconfig.example Config/Local.xcconfig   # set GOOGLE_CLIENT_ID
 mise exec -- xcodegen generate
-open Letterbox.xcodeproj                                  # run the LetterboxMac scheme
+open Letterbox.xcodeproj                                  # run the LetterboxMac or LetterboxiOS scheme
 ```
 
 The OAuth client ID comes from a Google Cloud project. [SETUP.md](SETUP.md) walks through creating one.
@@ -38,6 +40,8 @@ xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMac -derivedDataPath bu
 ```
 
 `scripts/release.sh` builds a signed Release copy from a cache and installs it in `/Applications`, restarting Letterbox if it was running. Pass `--notarize` for a full, notarized build that runs on other Macs.
+
+The iPhone badge comes from the push relay in [Relay/](Relay/README.md), a Cloudflare Worker that turns Gmail's Pub/Sub notices into APNs pushes. The Mac app doesn't need it.
 
 ## Configuration
 
@@ -54,6 +58,7 @@ body_cache_mb = 200
 [push]
 enabled = true
 gcp_project = "my-project"    # Google Cloud project that owns the Pub/Sub topic
+# relay_url = "https://letterbox-relay.example.workers.dev"   # iPhone badge pushes
 
 [contacts]
 apple_contacts = false
@@ -90,11 +95,24 @@ load_remote_images = true
 [shortcuts]
 archive = "ctrl+cmd+a"
 
+[sidebar]
+favourites = ["inbox", "Receipts", "sent", "drafts", "flagged"]   # the top group, in this order
+
+[[sidebar.folders]]
+name = "Receipts"
+icon = "doc.text"                                   # any SF Symbol
+labels = ["personal:Receipts", "personal:Invoices"] # account id, a colon, then the Gmail label
+
 [macos]
 # override any top-level key on one platform, e.g. theme = "slate"
+
+[ios]
+# the same, for the iPhone
 ```
 
 Add one `[[accounts]]` block per Gmail account, and one `[[accounts.identities]]` block for each address you send from.
+
+The sidebar lists Inbox, Sent, Drafts and Flagged by default. `[[sidebar.folders]]` adds a folder that shows one or more labels together, from any account, and `favourites` sets the order of that top group.
 
 Shortcuts use the names `archive`, `delete`, `flag`, `toggle_read`, `get_new_mail`, `new_message`, `reply`, `reply_all`, `forward`, `search`, `find`, `toggle_sidebar` and `filter_unread`. A value is a key with modifiers joined by `+`, such as `shift+cmd+l`. The modifiers are `cmd`, `shift`, `opt` and `ctrl`.
 
