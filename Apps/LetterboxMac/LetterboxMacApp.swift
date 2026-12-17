@@ -71,6 +71,7 @@ final class AppModel {
     /// A compose window is the key window, so mail actions stay out of its way.
     var isComposeKey = false
     @ObservationIgnored let composeWindows = ComposeWindows()
+    let find = ReaderFind()
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
     /// The window is too narrow for the sidebar, so it's hidden though the person hasn't hidden it.

@@ -14,6 +14,9 @@ struct ConversationView: View {
     @State private var offset: CGFloat = 0
     /// The card a thread opened at, held in place while heights settle until the reader scrolls.
     @State private var pinned: String?
+    @State private var bodyFrames: [String: CGRect] = [:]
+    @State private var viewportHeight: CGFloat = 0
+    nonisolated static let space = "conversation"
 
     var body: some View {
         switch reader.presentation {
@@ -38,7 +41,8 @@ struct ConversationView: View {
                         inThread: isThread,
                         isLive: live.contains(message.messageID),
                         isFocused: isThread && reader.focusedID == message.messageID,
-                        showsActions: hovered == message.messageID || (hovered == nil && reader.focusedID == message.messageID)
+                        showsActions: hovered == message.messageID || (hovered == nil && reader.focusedID == message.messageID),
+                        onBodyFrame: { bodyFrames[message.messageID] = $0 }
                     )
                     .id(message.messageID)
                     .onScrollVisibilityChange(threshold: 0.01) { isVisible in
@@ -50,6 +54,7 @@ struct ConversationView: View {
                 }
             }
             .scrollTargetLayout()
+            .coordinateSpace(.named(Self.space))
             .padding(EdgeInsets(top: 0, leading: MessageCard.edge, bottom: 22, trailing: MessageCard.edge))
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
@@ -58,6 +63,9 @@ struct ConversationView: View {
         .accessibilityLabel(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
         .clipped()
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in offset = y }
+        .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, height in viewportHeight = height }
+        .task(id: model?.find.reveal) { await reveal() }
+        .onChange(of: loadedCount) { _, _ in model?.find.refresh(jumpToFirst: false) }
         .onScrollPhaseChange { _, phase in
             if phase == .interacting || phase == .decelerating { pinned = nil }
         }
@@ -70,10 +78,35 @@ struct ConversationView: View {
             scroll(to: request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
-        .onChange(of: reader.conversation?.id) { _, _ in hovered = nil }
+        .onChange(of: reader.conversation?.id) { _, _ in
+            hovered = nil
+            model?.find.close()
+        }
     }
 
     private var isThread: Bool { reader.messages.count > 1 }
+
+    private var loadedCount: Int { reader.bodies.values.filter { $0.loaded != nil }.count }
+
+    /// Brings the current find match into view: its card first if it's off screen, then the match itself.
+    private func reveal() async {
+        guard let find = model?.find, let match = find.reveal?.match else { return }
+        pinned = nil
+        let id = match.messageID
+        if bodyFrames[id] == nil || !live.contains(id) { scroll(to: id) }
+        for _ in 0 ..< 40 {
+            if let frame = bodyFrames[id], let y = await find.offset(of: match, bodyHeight: frame.height) {
+                guard !Task.isCancelled else { return }
+                let target = frame.minY + y
+                if target < offset + 40 || target > offset + viewportHeight - 60 {
+                    position.scrollTo(y: max(0, target - viewportHeight / 3))
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled else { return }
+        }
+    }
 
     /// The first message opens at the very top, so the count and padding above it stay in view.
     private func scroll(to id: String) {
@@ -123,6 +156,7 @@ private struct MessageCard: View {
     let isLive: Bool
     let isFocused: Bool
     let showsActions: Bool
+    let onBodyFrame: (CGRect) -> Void
     @State private var showsDetails = false
     static let estimatedHeight = 120.0
     static let edge: CGFloat = 8
@@ -145,6 +179,7 @@ private struct MessageCard: View {
                     .padding(.top, 12)
             }
             content(body)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ConversationView.space)) } action: { onBodyFrame($0) }
                 .padding(.top, 12)
             if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
                 AttachmentStrip(attachments: attachments, message: message, reader: reader)
@@ -188,16 +223,23 @@ private struct MessageCard: View {
         .overlay(Capsule().strokeBorder(theme.color(.divider)))
     }
 
+    /// The query and current match for a plain-text body while the find bar is open.
+    private var plainFind: (query: String, current: Int?)? {
+        guard let find = model?.find, find.isOpen, !find.query.isEmpty else { return nil }
+        let match = find.currentMatch
+        return (find.query, match?.messageID == message.messageID ? match?.index : nil)
+    }
+
     @ViewBuilder private func content(_ body: CardBody?) -> some View {
         let height = max(reader.heights[message.messageID] ?? Self.estimatedHeight, 20)
         switch body {
         case .loaded(let loaded) where loaded.rendered.plainText != nil:
-            PlainTextBody(lines: loaded.rendered.plainText ?? [])
+            PlainTextBody(lines: loaded.rendered.plainText ?? [], find: plainFind)
         case .loaded(let loaded):
             let styled = loaded.rendered.isStyled
             Group {
                 if isLive {
-                    MessageWebView(html: loaded.rendered.html, messageID: message.messageID, reader: reader)
+                    MessageWebView(html: loaded.rendered.html, messageID: message.messageID, reader: reader, find: model?.find)
                 } else {
                     Color.clear
                 }
@@ -224,6 +266,7 @@ private struct MessageCard: View {
 private struct PlainTextBody: View {
     @Environment(\.theme) private var theme
     let lines: [PlainTextLine]
+    let find: (query: String, current: Int?)?
 
     var body: some View {
         Text(attributed)
@@ -243,6 +286,13 @@ private struct PlainTextBody: View {
             if line.isQuote { text.foregroundColor = theme.color(.secondaryText) }
             result += text
             if index + 1 < lines.count { result += AttributedString("\n") }
+        }
+        guard let find else { return result }
+        let text = String(result.characters)
+        for (index, range) in FindText.ranges(of: find.query, in: text).enumerated() {
+            guard let found = Range(range, in: result) else { continue }
+            result[found].backgroundColor = index == find.current ? .yellow : Color(white: 0.84)
+            result[found].foregroundColor = .black
         }
         return result
     }
@@ -453,8 +503,9 @@ struct MessageWebView: NSViewRepresentable {
     let html: String
     let messageID: String
     let reader: ReaderStore
+    let find: ReaderFind?
 
-    func makeCoordinator() -> Coordinator { Coordinator(messageID: messageID, reader: reader) }
+    func makeCoordinator() -> Coordinator { Coordinator(messageID: messageID, reader: reader, find: find) }
 
     func makeNSView(context: Context) -> NSView {
         let slot = NSView()
@@ -473,6 +524,7 @@ struct MessageWebView: NSViewRepresentable {
         }
         slot.addSubview(webView)
         context.coordinator.webView = webView
+        if webView.page == page { find?.register(webView, for: messageID) }
         return slot
     }
 
@@ -488,6 +540,7 @@ struct MessageWebView: NSViewRepresentable {
     static func dismantleNSView(_ slot: NSView, coordinator: Coordinator) {
         guard let webView = coordinator.webView else { return }
         coordinator.webView = nil
+        coordinator.find?.unregister(webView, for: coordinator.messageID)
         ReaderWebViewPool.shared.give(webView)
     }
 
@@ -497,10 +550,12 @@ struct MessageWebView: NSViewRepresentable {
         var messageID: String
         weak var webView: ReaderWebView?
         let reader: ReaderStore
+        weak var find: ReaderFind?
 
-        init(messageID: String, reader: ReaderStore) {
+        init(messageID: String, reader: ReaderStore, find: ReaderFind?) {
             self.messageID = messageID
             self.reader = reader
+            self.find = find
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
@@ -512,7 +567,10 @@ struct MessageWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            if let html = loadedHTML, let view = webView as? ReaderWebView { view.page = ReaderWebView.Page(messageID: messageID, html: html) }
+            if let html = loadedHTML, let view = webView as? ReaderWebView {
+                view.page = ReaderWebView.Page(messageID: messageID, html: html)
+                find?.register(view, for: messageID)
+            }
             measure(webView)
         }
 
@@ -556,6 +614,7 @@ final class ReaderWebView: WKWebView {
 
     /// The page this view has drawn, kept while it waits on the pool's shelf.
     var page: Page?
+    var hasFindHighlights = false
     var onWidthChange: (() -> Void)?
     private var lastWidth: CGFloat = 0
 

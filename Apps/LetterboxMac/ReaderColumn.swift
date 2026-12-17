@@ -19,14 +19,10 @@ struct ReaderColumn: View {
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(background: theme.color(.toolbar), leading: 10, trailing: 10) {
-                if !actionsHidden { actions }
-                Spacer(minLength: 12)
-                if searchCollapsed {
-                    IconButton(systemImage: "magnifyingglass", label: "Search (\(shortcut(.search)))", action: openSearch)
-                        .foregroundStyle(theme.color(.secondaryText))
-                        .disabled(mail?.isConfigured != true)
+                if let find = model?.find, find.isOpen {
+                    FindBar(find: find)
                 } else {
-                    searchField
+                    toolbar
                 }
             }
             .onChange(of: model?.searchRequests) { _, _ in openSearch() }
@@ -50,6 +46,18 @@ struct ReaderColumn: View {
             }
         }
         .background(theme.color(.reader))
+    }
+
+    @ViewBuilder private var toolbar: some View {
+            if !actionsHidden { actions }
+            Spacer(minLength: 12)
+            if searchCollapsed {
+                IconButton(systemImage: "magnifyingglass", label: "Search (\(shortcut(.search)))", action: openSearch)
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .disabled(mail?.isConfigured != true)
+            } else {
+                searchField
+            }
     }
 
     private var actions: some View {
@@ -213,5 +221,56 @@ struct ConfigErrorBanner: View {
         .background(Metrics.flag.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Metrics.flag.opacity(0.45)))
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Mail's find bar: the field with its match count, previous and next, and Done.
+struct FindBar: View {
+    @Environment(\.theme) private var theme
+    @Bindable var find: ReaderFind
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(theme.color(.secondaryText))
+                TextField("Find", text: $find.query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5))
+                    .focused($focused)
+                    .accessibilityIdentifier("findField")
+                    .onExitCommand { find.close() }
+                if !find.query.isEmpty {
+                    Text(find.matches.isEmpty ? "Not found" : "\(find.matches.count)")
+                        .font(.system(size: 12))
+                        .monospacedDigit()
+                        .foregroundStyle(theme.color(.secondaryText))
+                    Button { find.query = "" } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(theme.color(.secondaryText))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Clear")
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 8))
+            ControlGroup {
+                Button { find.previous() } label: { Image(systemName: "chevron.left") }
+                    .help("Previous Match (⇧⌘G)")
+                Button { find.next() } label: { Image(systemName: "chevron.right") }
+                    .help("Next Match (⌘G)")
+            }
+            .fixedSize()
+            .disabled(find.matches.isEmpty)
+            Button("Done") { find.close() }
+        }
+        .controlSize(.regular)
+        .onAppear { focused = true }
+        .onChange(of: find.focusRequests) { _, _ in focused = true }
+        .onChange(of: focused) { _, value in find.isFieldFocused = value }
+        .onDisappear { find.isFieldFocused = false }
     }
 }

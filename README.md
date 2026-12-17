@@ -96,7 +96,7 @@ archive = "ctrl+cmd+a"
 
 Add one `[[accounts]]` block per Gmail account, and one `[[accounts.identities]]` block for each address you send from.
 
-Shortcuts use the names `archive`, `delete`, `flag`, `toggle_read`, `get_new_mail`, `new_message`, `reply`, `reply_all`, `forward`, `search`, `toggle_sidebar` and `filter_unread`. A value is a key with modifiers joined by `+`, such as `shift+cmd+l`. The modifiers are `cmd`, `shift`, `opt` and `ctrl`.
+Shortcuts use the names `archive`, `delete`, `flag`, `toggle_read`, `get_new_mail`, `new_message`, `reply`, `reply_all`, `forward`, `search`, `find`, `toggle_sidebar` and `filter_unread`. A value is a key with modifiers joined by `+`, such as `shift+cmd+l`. The modifiers are `cmd`, `shift`, `opt` and `ctrl`.
 
 A theme is a flat list of colours. To make your own, copy one of the files in `themes/`, change the colours, and set `theme` to the new file's name.
 

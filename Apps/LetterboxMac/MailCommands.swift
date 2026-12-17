@@ -97,6 +97,15 @@ struct MailCommands: Commands {
         CommandGroup(after: .textEditing) {
             Button("Mailbox Search") { model?.searchRequests += 1 }
                 .keyboardShortcut(shortcut(.search))
+            Button("Find…") { if let model { model.find.open(reader: model.reader) } }
+                .keyboardShortcut(shortcut(.find))
+                .disabled(model?.reader.conversation == nil || model?.isComposeKey == true)
+            Button("Find Next") { model?.find.next() }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(model?.find.matches.isEmpty != false || model?.isComposeKey == true)
+            Button("Find Previous") { model?.find.previous() }
+                .keyboardShortcut("g", modifiers: [.shift, .command])
+                .disabled(model?.find.matches.isEmpty != false || model?.isComposeKey == true)
         }
         CommandGroup(replacing: .sidebar) {
             Button(sidebarCollapsed || model?.sidebarCrowded == true ? "Show Sidebar" : "Hide Sidebar") {

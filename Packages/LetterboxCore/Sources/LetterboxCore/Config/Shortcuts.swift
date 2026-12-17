@@ -7,7 +7,7 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
     case newMessage = "new_message"
     case reply
     case replyAll = "reply_all"
-    case forward, search
+    case forward, search, find
     case toggleSidebar = "toggle_sidebar"
     case filterUnread = "filter_unread"
 
@@ -24,6 +24,7 @@ public enum ShortcutAction: String, CaseIterable, Sendable {
         case .replyAll: Shortcut(key: .character("r"), modifiers: [.shift, .command])
         case .forward: Shortcut(key: .character("f"), modifiers: [.shift, .command])
         case .search: Shortcut(key: .character("f"), modifiers: [.option, .command])
+        case .find: Shortcut(key: .character("f"), modifiers: [.command])
         case .toggleSidebar: Shortcut(key: .character("s"), modifiers: [.control, .command])
         case .filterUnread: Shortcut(key: .character("l"), modifiers: [.command])
         }

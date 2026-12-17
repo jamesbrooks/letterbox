@@ -29,6 +29,7 @@ final class KeyMonitor {
             return true
         }
         guard window.identifier?.rawValue.hasPrefix("main") == true else { return false }
+        if model.find.isOpen, handleFind(pressed, in: window, model: model) { return true }
         if pressed == Shortcut(key: .returnKey, modifiers: []), model.isSearchFocused, model.mail.isSearching, window.firstResponder is NSText {
             model.focusList(selectingFirst: true)
             return true
@@ -40,6 +41,22 @@ final class KeyMonitor {
         guard let action = model.shortcuts.action(for: pressed) else { return false }
         if pressed.modifiers.subtracting(.shift).isEmpty, window.firstResponder is NSText { return false }
         return model.perform(action)
+    }
+
+    /// Return and ⇧Return step through matches from the find field, ⌘G and ⇧⌘G from anywhere, and Escape closes the bar.
+    private func handleFind(_ pressed: Shortcut, in window: NSWindow, model: AppModel) -> Bool {
+        let inField = model.find.isFieldFocused && window.firstResponder is NSText
+        switch pressed {
+        case Shortcut(key: .returnKey, modifiers: []) where inField, Shortcut(key: .character("g"), modifiers: [.command]):
+            model.find.next()
+        case Shortcut(key: .returnKey, modifiers: [.shift]) where inField, Shortcut(key: .character("g"), modifiers: [.shift, .command]):
+            model.find.previous()
+        case Shortcut(key: .escape, modifiers: []) where inField || !(window.firstResponder is NSText):
+            model.find.close()
+        default:
+            return false
+        }
+        return true
     }
 }
 
@@ -56,6 +73,7 @@ extension AppModel {
         case .reply where replyTarget != nil: compose(.reply)
         case .replyAll where replyTarget != nil: compose(.replyAll)
         case .forward where replyTarget != nil: compose(.forward)
+        case .find where reader.conversation != nil: find.open(reader: reader)
         default: return false
         }
         Log.ui.debug("Shortcut \(action.rawValue, privacy: .public) ran from the key monitor")
