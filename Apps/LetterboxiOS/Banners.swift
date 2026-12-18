@@ -19,8 +19,9 @@ struct Banners: View {
                         .labelStyle(.iconOnly)
                 }
             }
-            if let problem = app.model?.pushProblem {
-                Banner(systemImage: "bell.slash.fill", title: "The badge only updates while Letterbox is open", detail: problem)
+            let badgeProblems = [app.model?.pushProblem].compactMap(\.self) + mail.watchProblems
+            if !badgeProblems.isEmpty {
+                Banner(systemImage: "bell.slash.fill", title: "The badge only updates while Letterbox is open", detail: badgeProblems.joined(separator: "\n"))
                     .accessibilityIdentifier("pushProblem")
             }
             ForEach(mail.accounts.filter { $0.status == .needsSignIn }) { account in

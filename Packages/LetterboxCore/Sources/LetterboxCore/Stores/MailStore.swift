@@ -134,6 +134,8 @@ public final class MailStore {
     public private(set) var pendingActionCount = 0
     /// Health of Pub/Sub push, for the status dot.
     public private(set) var pushStatus = PushStatus.disabled
+    /// Watch renewals failing in a way that stops badge pushes, one line per account (the phone only).
+    public private(set) var watchProblems: [String] = []
     /// Posts new-mail alerts; the app sets it.
     @ObservationIgnored public var notifier: (@MainActor ([MailNotification]) -> Void)?
     /// A change Gmail refused, shown until dismissed.
@@ -1196,13 +1198,18 @@ extension MailStore {
 
     /// Without the pull loop (the phone), renews due Gmail watches itself so the relay keeps hearing about changes.
     func keepWatches() async {
-        guard !pullsPubSub, let services, !services.isDemo, config.push.enabled, let project = config.push.gcpProject, !project.isEmpty else { return }
+        guard !pullsPubSub, let services, !services.isDemo, config.push.enabled, let project = config.push.gcpProject, !project.isEmpty else {
+            if !watchProblems.isEmpty { watchProblems = [] }
+            return
+        }
         let keeper = watchKeeper ?? WatchKeeper(cache: services.cache)
         watchKeeper = keeper
         let watched = config.accounts.filter { services.hasRefreshToken($0.id) && accountStatus($0.id) != .needsSignIn }.map { account in
             PushAccount(id: account.id, name: account.name, gmail: account.gmail, client: services.service(for: account.id, limit: config.sync.recentMessages).client)
         }
         await keeper.renew(watched, topic: PushResources(project: project).topic)
+        let problems = await keeper.lastingProblems(for: watched)
+        if problems != watchProblems { watchProblems = problems }
     }
 
     private func accountStatus(_ id: String) -> AccountStatus? {

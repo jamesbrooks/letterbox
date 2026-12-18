@@ -305,3 +305,50 @@ struct PushCoordinatorTests {
         Issue.record("Timed out")
     }
 }
+
+struct WatchKeeperTests {
+    let gmail = FakeGmailServer()
+    let clock = MutableClock(.at("2026-12-14T09:00:00Z"))
+    let topic = PushResources(project: "letterbox-personal").topic
+
+    func keeperAndAccount() throws -> (WatchKeeper, [PushAccount]) {
+        gmail.addAccount("work@example.com")
+        gmail.issueRefreshToken(for: "work@example.com")
+        let client = virtualClient(gmail, email: "work@example.com", clock: VirtualClock(), maxRetries: 0)
+        let keeper = WatchKeeper(cache: try MailCache.inMemory(), now: clock.now)
+        return (keeper, [PushAccount(id: "work", name: "Work", gmail: "work@example.com", client: client)])
+    }
+
+    func renewLater(_ keeper: WatchKeeper, _ accounts: [PushAccount]) async {
+        clock.advance(601)
+        await keeper.renew(accounts, topic: topic)
+    }
+
+    @Test func refusalsShowAtOnceAndClearOnSuccess() async throws {
+        let (keeper, accounts) = try keeperAndAccount()
+        gmail.failNext(pathContains: "/watch", status: 403, reason: "forbidden")
+        await keeper.renew(accounts, topic: topic)
+        #expect(await keeper.lastingProblems(for: accounts) == ["Google won't send new-mail updates for Work: permission denied on the push topic."])
+        await renewLater(keeper, accounts)
+        #expect(await keeper.lastingProblems(for: accounts).isEmpty)
+    }
+
+    @Test func transientFailuresStayQuietUntilTheThirdInARow() async throws {
+        let (keeper, accounts) = try keeperAndAccount()
+        gmail.failNext(3, pathContains: "/watch", status: 503)
+        await keeper.renew(accounts, topic: topic)
+        await renewLater(keeper, accounts)
+        #expect(await keeper.lastingProblems(for: accounts).isEmpty)
+        await renewLater(keeper, accounts)
+        let problem = try #require(await keeper.lastingProblems(for: accounts).first)
+        #expect(problem.hasPrefix("Google hasn't renewed new-mail updates for Work:"))
+        #expect(await keeper.problem(for: accounts) != nil)
+    }
+
+    @Test func offlineNeverShows() async throws {
+        let (keeper, accounts) = try keeperAndAccount()
+        gmail.isOffline = true
+        for _ in 0..<4 { await renewLater(keeper, accounts) }
+        #expect(await keeper.lastingProblems(for: accounts).isEmpty)
+    }
+}

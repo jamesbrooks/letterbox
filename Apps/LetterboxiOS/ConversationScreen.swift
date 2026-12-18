@@ -496,6 +496,9 @@ final class ReaderWebViewPool {
 
 /// One card's body: no JavaScript in pages, no persistent storage, links open outside, sized to its content.
 struct MessageWebView: UIViewRepresentable {
+    /// Pages are styled at 14 px for the Mac; this zoom brings them to the phone's body text size, as plain-text cards use.
+    static var baseZoom: Double { UIFont.preferredFont(forTextStyle: .body).pointSize / 14 }
+
     let html: String
     let messageID: String
     let reader: ReaderStore
@@ -562,7 +565,7 @@ struct MessageWebView: UIViewRepresentable {
             loadedHTML = wantedHTML
             isFinished = false
             webView.forget()
-            webView.pageZoom = reader.zoom(for: messageID) ?? 1
+            webView.pageZoom = reader.zoom(for: messageID) ?? MessageWebView.baseZoom
             webView.loadHTMLString(wantedHTML, baseURL: nil)
         }
 
@@ -583,7 +586,7 @@ struct MessageWebView: UIViewRepresentable {
             measure(view, refit: reader.zoom(for: messageID) == nil)
         }
 
-        /// Mail wider than the card is zoomed out to fit, as iOS Mail fits newsletters, then the height is measured.
+        /// Mail that fits is shown at `baseZoom`; wider mail is zoomed out to fit, as iOS Mail fits newsletters. Then the height is measured.
         func measure(_ webView: ReaderWebView, refit: Bool) {
             let id = messageID
             let available = webView.bounds.width
@@ -591,16 +594,26 @@ struct MessageWebView: UIViewRepresentable {
             webView.measuredWidth = available
             Task { @MainActor in
                 if refit {
-                    webView.pageZoom = 1
-                    let width = try? await webView.callAsyncJavaScript("return document.documentElement.scrollWidth", contentWorld: .defaultClient) as? NSNumber
-                    if let width, Double(truncating: width) > available + 1 {
-                        webView.pageZoom = max(available / Double(truncating: width), 0.25)
+                    let base = MessageWebView.baseZoom
+                    webView.pageZoom = base
+                    if let baseWidth = await contentWidth(webView), baseWidth > available / base + 1 {
+                        webView.pageZoom = 1
+                        if let width = await contentWidth(webView), width > available + 1 {
+                            webView.pageZoom = max(available / width, 0.25)
+                        } else {
+                            webView.pageZoom = min(max(available / baseWidth, 1), base)
+                        }
                     }
                 }
                 let value = try? await webView.callAsyncJavaScript(BodyRenderer.heightScript, contentWorld: .defaultClient)
                 guard let number = value as? NSNumber, self.messageID == id else { return }
                 reader.setHeight(ceil(Double(truncating: number) * webView.pageZoom), zoom: webView.pageZoom, for: id)
             }
+        }
+
+        private func contentWidth(_ webView: WKWebView) async -> Double? {
+            let width = try? await webView.callAsyncJavaScript("return document.documentElement.scrollWidth", contentWorld: .defaultClient) as? NSNumber
+            return width.map { Double(truncating: $0) }
         }
     }
 }
