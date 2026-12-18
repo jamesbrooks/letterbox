@@ -112,6 +112,8 @@ public actor SyncEngine {
             pageToken = page.nextPageToken
         } while pageToken != nil && total < limit
 
+        let stale = try cache.keptThreadIDs(for: accountID).subtracting(seen)
+        if !stale.isEmpty { try cache.replaceThreads(try await fetchThreads(Array(stale), using: fill), for: accountID) }
         try cache.deleteThreads(notIn: seen, for: accountID)
         try cache.prune(accountID: accountID, limit: limit, pinned: pinned)
         try cache.setHistoryID(profile.historyId, for: accountID)

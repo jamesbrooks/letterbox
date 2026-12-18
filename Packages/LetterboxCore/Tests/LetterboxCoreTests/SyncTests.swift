@@ -140,6 +140,26 @@ struct SyncTests {
         #expect(cached["m0"]?.isUnread == true)
     }
 
+    @Test func expiredHistoryRefetchesKeptThreadsOutsideTheWindow() async throws {
+        server.seed([message("m0", minutesAgo: 10), message("filed", minutesAgo: 20), message("gone", minutesAgo: 30)], to: email)
+        let engine = engine()
+        try await engine.sync()
+        try cache.markOpened(threadID: "filed", accountID: "personal")
+        try cache.markOpened(threadID: "gone", accountID: "personal")
+
+        server.changeLabels("filed", in: email, adding: ["Label_1"], removing: ["INBOX"])
+        server.delete("gone", in: email)
+        server.expireHistory(for: email)
+        server.resetRequests()
+
+        #expect(try await engine.sync() == .refreshed(threads: 1))
+        #expect(server.requestCount(pathContains: "/threads/") == 2)
+        let cached = Dictionary(uniqueKeysWithValues: try cache.messages().map { ($0.messageID, $0) })
+        #expect(Set(cached.keys) == ["m0", "filed"])
+        #expect(cached["filed"]?.labelIDs == ["Label_1"])
+        #expect(MailSnapshot(messages: try cache.messages()).conversations(.inbox, accountID: nil).map(\.threadID) == ["m0"])
+    }
+
     @Test func pruneKeepsNewestThreadsWithinTheLimit() throws {
         let threads = (0 ..< 5).map { index in
             GmailThread(id: "t\(index)", historyId: "1", snippet: nil, messages: [

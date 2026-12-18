@@ -448,6 +448,15 @@ public final class MailCache: Sendable {
         }
     }
 
+    /// Cached threads `deleteThreads(notIn:)` keeps whatever the window holds: ones with queued actions or opened lately.
+    public func keptThreadIDs(for accountID: String) throws -> Set<String> {
+        try writer.read { db in
+            let kept = try Self.pendingThreadIDs(db, accountID: accountID).union(try Self.recentlyOpenedThreadIDs(db, accountID: accountID, now: .now))
+            guard !kept.isEmpty else { return [] }
+            return Set(try String.fetchAll(db, CachedMessage.select(Column("threadID")).filter(Column("accountID") == accountID && kept.contains(Column("threadID")))))
+        }
+    }
+
     public func deleteThreads(notIn keep: Set<String>, for accountID: String) throws {
         try writer.write { db in
             let keep = keep.union(try Self.pendingThreadIDs(db, accountID: accountID)).union(try Self.recentlyOpenedThreadIDs(db, accountID: accountID, now: .now))
