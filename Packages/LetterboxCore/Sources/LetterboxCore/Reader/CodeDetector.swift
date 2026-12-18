@@ -103,7 +103,8 @@ public enum CodeDetector {
         let previous = start > 0 ? text.substring(with: NSRange(location: start - 1, length: 1)) : ""
         let next = end < text.length ? text.substring(with: NSRange(location: end, length: 1)) : ""
         let afterNext = end + 1 < text.length ? text.substring(with: NSRange(location: end + 1, length: 1)) : ""
-        if "#$£€¥+/.:,-@=_*".contains(previous) && !previous.isEmpty { return true }
+        if value.range(of: #"^[A-Z]{2,10}-[0-9]+$"#, options: .regularExpression) != nil { return true }
+        if "#$£€¥+/.:,-@=_*[".contains(previous) && !previous.isEmpty { return true }
         if "/:%)_@".contains(next) && !next.isEmpty { return true }
         if ".,-".contains(next) && !next.isEmpty && afterNext.first?.isNumber == true { return true }
         // Part of a longer run of numbers, as in a phone number.

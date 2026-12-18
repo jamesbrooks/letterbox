@@ -326,6 +326,13 @@ public final class MailCache: Sendable {
                 try db.execute(sql: "UPDATE message SET code = ? WHERE rowid = ?", arguments: [code, row["rowid"] as Int64])
             }
         }
+        migrator.registerMigration("v11-recheck-codes") { db in
+            let rows = try Row.fetchAll(db, sql: "SELECT rowid, subject, snippet FROM message WHERE code IS NOT NULL")
+            for row in rows {
+                let code = CodeDetector.code(in: row["subject"]) ?? CodeDetector.code(in: row["snippet"])
+                try db.execute(sql: "UPDATE message SET code = ? WHERE rowid = ?", arguments: [code, row["rowid"] as Int64])
+            }
+        }
         return migrator
     }
 

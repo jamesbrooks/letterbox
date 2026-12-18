@@ -38,6 +38,8 @@ struct CodeDetectorTests {
         "Your tracking code is 1Z999AA10123456784",
         "Your verification code is ready",
         "Code 2026 conference tickets now on sale in March",
+        "Re: Pull request #32: [WEB-3479] Scan code dependencies in CI",
+        "WEB-1182 code review is done",
     ])
     func ignoresOtherNumbers(text: String) {
         #expect(CodeDetector.code(in: text) == nil)
