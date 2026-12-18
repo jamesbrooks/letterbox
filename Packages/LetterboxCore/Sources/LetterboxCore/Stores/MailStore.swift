@@ -193,6 +193,8 @@ public final class MailStore {
     @ObservationIgnored private var contactsTimer: Task<Void, Never>?
     /// Lens items auto-archive has queued and not yet recorded.
     @ObservationIgnored var autoArchiving: Set<String> = []
+    /// Why live pull request state can't be had, per service, for the lens card.
+    public internal(set) var liveNotices: [LensProvider: String] = [:]
 
     public init(services: MailServices?, pullsPubSub: Bool = true) {
         self.services = services
@@ -211,6 +213,7 @@ public final class MailStore {
             try? await services.outbox.recover()
         }
         observeOutbox(services)
+        observeLiveNotices(services)
         let cache = services.cache
         Task.detached(priority: .background) {
             while ((try? cache.indexBodiesWithoutText()) ?? 0) > 0 {}
@@ -261,11 +264,13 @@ public final class MailStore {
                 for try await snapshot in observation.values(in: services.cache.writer) {
                     guard let self else { return }
                     let started = ContinuousClock.now
+                    let newMail = self.hasLoadedCache ? Self.lensKeysWithNewMail(old: self.snapshot.lensRecords, new: snapshot.lensRecords) : []
                     self.snapshot = snapshot
                     self.hasLoadedCache = true
                     self.rebuildList()
                     if self.search != nil { self.runLocalSearch() }
                     self.autoArchiveLensItems()
+                    if !newMail.isEmpty { self.refreshLive(newMail, reason: .newMail) }
                     let elapsed = (ContinuousClock.now - started).components
                     let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
                     Log.sync.notice("Snapshot reloaded: \(snapshot.messageCount) messages, list rebuilt in \(ms) ms")
@@ -988,6 +993,7 @@ public final class MailStore {
         if search == nil, let folder = lensFolder {
             lensRows = lensConversations(folder)
             conversations = lensRows!.items + lensRows!.others
+            refreshLive(lensRows!.items.compactMap { $0.lens }.filter { $0.state == .open }.map(\.key), reason: .folderShown)
         } else if let search {
             conversations = search.local
             older = search.olderConversations()

@@ -32,6 +32,9 @@ public final class MailServices: Sendable {
     public let passwords: any SMTPPasswordStore
     public let drafts: DraftSync
     public let unsubscriber: Unsubscriber
+    /// Live pull request state; nil in tests and demo mode unless given.
+    public let liveRefresher: LensLiveRefresher?
+    public let bitbucketCredentials: (any BitbucketCredentialStore)?
     private let config = Locked(AppConfig())
     /// Demo mode only: makes the fake server receive a new message.
     public let simulateNewMail: (@Sendable () -> Void)?
@@ -42,7 +45,7 @@ public final class MailServices: Sendable {
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     /// `now` and `sleep` drive Gmail request pacing and retries; tests pass a virtual clock's.
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), appleContacts: any AppleContactsSource = SystemContactsSource(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, webTransport: (any HTTPTransport)? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), appleContacts: any AppleContactsSource = SystemContactsSource(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, webTransport: (any HTTPTransport)? = nil, live: LiveSources? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.now = now
         self.sleep = sleep
         self.simulateNewMail = simulateNewMail
@@ -61,6 +64,15 @@ public final class MailServices: Sendable {
         drafts = DraftSync(clients: clients)
         unsubscriber = Unsubscriber(cache: cache, transport: webTransport ?? URLSessionTransport(session: URLSession(configuration: .ephemeral)), outbox: outbox, now: now)
         contacts = ContactsService(cache: cache, transport: transport, appleContacts: appleContacts)
+        bitbucketCredentials = live?.bitbucketCredentials
+        liveRefresher = live.map { live in
+            LensLiveRefresher(
+                cache: cache,
+                bitbucket: live.bitbucketCredentials.map { BitbucketClient(transport: live.bitbucketTransport, credentials: $0) },
+                github: live.gh.map { GitHubClient(runner: $0) },
+                now: now
+            )
+        }
     }
 
     /// Gmail clients for sending and drafts, at interactive priority.
@@ -99,7 +111,7 @@ public final class MailServices: Sendable {
         guard let configuration = OAuthConfiguration(clientID: clientID) else { return nil }
         do {
             let cache = try MailCache.onDisk(at: MailCache.defaultURL)
-            return MailServices(cache: cache, transport: URLSessionTransport(), tokenStore: KeychainTokenStore(), oauth: configuration)
+            return MailServices(cache: cache, transport: URLSessionTransport(), tokenStore: KeychainTokenStore(), oauth: configuration, live: .system)
         } catch {
             Log.sync.error("Couldn't open the cache: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -139,6 +151,28 @@ public final class MailServices: Sendable {
 
     func hasRefreshToken(_ accountID: String) -> Bool {
         ((try? tokenStore.refreshToken(for: accountID)) ?? nil) != nil
+    }
+}
+
+/// Where live pull request state comes from.
+public struct LiveSources: Sendable {
+    public var bitbucketTransport: any HTTPTransport
+    public var bitbucketCredentials: (any BitbucketCredentialStore)?
+    public var gh: (any GHRunner)?
+
+    public init(bitbucketTransport: any HTTPTransport, bitbucketCredentials: (any BitbucketCredentialStore)?, gh: (any GHRunner)?) {
+        self.bitbucketTransport = bitbucketTransport
+        self.bitbucketCredentials = bitbucketCredentials
+        self.gh = gh
+    }
+
+    /// The Keychain token and the installed `gh`; the Mac only, as only the Mac shows lens cards.
+    public static var system: LiveSources? {
+        #if os(macOS)
+        LiveSources(bitbucketTransport: URLSessionTransport(session: URLSession(configuration: .ephemeral)), bitbucketCredentials: KeychainBitbucketCredentialStore(), gh: ProcessGHRunner())
+        #else
+        nil
+        #endif
     }
 }
 

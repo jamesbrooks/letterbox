@@ -64,7 +64,7 @@ extension MailStore {
             guard !labels.isEmpty else { continue }
             let rows = Conversation.buildLens(from: snapshot.messages, labels: labels, records: snapshot.lensRecords, me: me).items
             let due = rows.compactMap(\.lens).filter { item in
-                guard let record = snapshot.lensRecords[item.key], folder.autoArchive.contains(record.state), record.autoArchived != record.state else { return false }
+                guard let record = snapshot.lensRecords[item.key], folder.autoArchive.contains(record.effectiveState), record.autoArchived != record.effectiveState else { return false }
                 return !autoArchiving.contains(item.key) && !snapshot.messages.contains { $0.lensKey == item.key && $0.hasCode }
             }
             guard !due.isEmpty else { continue }
@@ -83,5 +83,46 @@ extension MailStore {
                 autoArchiving.subtract(due.map(\.key))
             }
         }
+    }
+
+    // MARK: Live state
+
+    /// The item as the cache now has it, so an open card follows live refreshes.
+    public func current(_ item: LensItem) -> LensItem {
+        item.with(snapshot.lensRecords[item.key])
+    }
+
+    /// Asks Bitbucket or GitHub for the item's state when its card opens.
+    public func refreshLive(_ item: LensItem) {
+        refreshLive([item.key], reason: .opened)
+    }
+
+    func refreshLive(_ keys: [String], reason: LensLiveRefresher.Reason) {
+        guard let refresher = services?.liveRefresher, !keys.isEmpty, let me = lensIdentity else { return }
+        Task { await refresher.refresh(keys, reason: reason, me: me) }
+    }
+
+    /// Settings saved or removed the Bitbucket token.
+    public func bitbucketAccessChanged() {
+        guard let refresher = services?.liveRefresher else { return }
+        Task {
+            await refresher.accessChanged(.bitbucket)
+            rebuildList()
+        }
+    }
+
+    func observeLiveNotices(_ services: MailServices) {
+        guard let refresher = services.liveRefresher else { return }
+        let handler: @Sendable ([LensProvider: String]) -> Void = { [weak self] notices in
+            Task { @MainActor in
+                if self?.liveNotices != notices { self?.liveNotices = notices }
+            }
+        }
+        Task { await refresher.setNoticeHandler(handler) }
+    }
+
+    /// Items whose newest email is newer than before, or that are new.
+    static func lensKeysWithNewMail(old: [String: LensItemRecord], new: [String: LensItemRecord]) -> [String] {
+        new.values.filter { record in old[record.key].map { $0.updated < record.updated } ?? true }.map(\.key).sorted()
     }
 }

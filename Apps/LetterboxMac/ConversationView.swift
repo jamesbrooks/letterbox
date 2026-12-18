@@ -459,13 +459,14 @@ private struct ListBar: View {
     }
 }
 
-/// A lens item's state above its emails: pill, repo and number, title, a timeline from the emails, and its actions.
+/// A lens item's state above its emails: pill, repo and number, title, live review and build state, a timeline from the emails, and its actions.
 private struct LensCard: View {
     @Environment(\.theme) private var theme
     let item: LensItem
     let model: AppModel?
 
     var body: some View {
+        let item = model?.mail.current(self.item) ?? self.item
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 LensPill(item: item)
@@ -473,12 +474,25 @@ private struct LensCard: View {
                     .font(.system(size: 12))
                     .foregroundStyle(theme.color(.secondaryText))
                     .textSelection(.enabled)
+                if item.live?.isDraft == true {
+                    Text("Draft")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.color(.secondaryText))
+                }
                 Spacer(minLength: 0)
             }
             Text(item.title)
                 .font(.system(size: 15, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+            if let live = item.live {
+                LiveDetails(live: live, state: item.state, provider: item.provider)
+            }
+            if let notice = model?.mail.liveNotices[item.provider] {
+                Label(notice, systemImage: "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.color(.secondaryText))
+            }
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(item.events.reversed(), id: \.messageID) { entry in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -513,6 +527,106 @@ private struct LensCard: View {
         .background(theme.color(.searchField).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.stateTitle) pull request \(item.title)")
+        .task(id: item.key) { model?.mail.refreshLive(item) }
+    }
+}
+
+/// What Bitbucket or GitHub last said: branches, reviewers with their verdicts, build, mergeability and who closed it.
+private struct LiveDetails: View {
+    @Environment(\.theme) private var theme
+    let live: LivePullRequest
+    let state: LensState
+    let provider: LensProvider
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch")
+                Text("\(live.source) → \(live.destination)")
+                    .font(.system(size: 11).monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(theme.color(.secondaryText))
+            HStack(spacing: 10) {
+                if !live.reviewers.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(live.reviewers, id: \.name) { ReviewerBadge(reviewer: $0) }
+                    }
+                }
+                if let build = live.build { buildLabel(build) }
+                if state == .open, let mergeable = live.mergeable { mergeLabel(mergeable) }
+                Spacer(minLength: 0)
+            }
+            if let closedBy = live.closedBy {
+                Text("\(state == .merged ? "Merged" : "\(provider == .github ? "Closed" : "Declined")") by \(closedBy)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.secondaryText))
+            }
+        }
+    }
+
+    private func buildLabel(_ build: LivePullRequest.Build) -> some View {
+        let (title, image, colour): (String, String, Color) = switch build {
+        case .passed: ("Build passed", "checkmark.circle.fill", LensPill.colour(.open))
+        case .failed: ("Build failed", "xmark.circle.fill", LensPill.colour(.declined))
+        case .running: ("Building", "clock", theme.color(.secondaryText))
+        }
+        return Label(title, systemImage: image)
+            .font(.system(size: 11))
+            .foregroundStyle(colour)
+    }
+
+    @ViewBuilder
+    private func mergeLabel(_ mergeable: LivePullRequest.Mergeable) -> some View {
+        switch mergeable {
+        case .conflict: Label("Conflicts", systemImage: "exclamationmark.triangle.fill").foregroundStyle(LensPill.colour(.declined)).font(.system(size: 11))
+        case .behind: Label("Behind \(live.destination)", systemImage: "arrow.down.circle").foregroundStyle(theme.color(.secondaryText)).font(.system(size: 11))
+        case .blocked: Label("Blocked", systemImage: "lock").foregroundStyle(theme.color(.secondaryText)).font(.system(size: 11))
+        case .clean: Label("Ready to merge", systemImage: "checkmark").foregroundStyle(LensPill.colour(.open)).font(.system(size: 11))
+        }
+    }
+}
+
+/// A reviewer's initials with a tick for approved or a mark for changes requested.
+private struct ReviewerBadge: View {
+    @Environment(\.theme) private var theme
+    let reviewer: LivePullRequest.Reviewer
+
+    var body: some View {
+        Text(reviewer.initials)
+            .font(.system(size: 9, weight: .semibold))
+            .frame(width: 22, height: 22)
+            .background(theme.color(.searchField), in: Circle())
+            .overlay(Circle().stroke(reviewer.isMe ? theme.color(.accent) : theme.color(.divider), lineWidth: 1))
+            .overlay(alignment: .bottomTrailing) {
+                switch reviewer.verdict {
+                case .approved: badge("checkmark", LensPill.colour(.open))
+                case .changesRequested: badge("exclamationmark", Color.orange)
+                case .none: EmptyView()
+                }
+            }
+            .help(help)
+            .accessibilityLabel(help)
+    }
+
+    private var help: String {
+        switch reviewer.verdict {
+        case .approved: "\(reviewer.name) approved"
+        case .changesRequested: "\(reviewer.name) requested changes"
+        case .none: reviewer.requested ? "\(reviewer.name) hasn't reviewed yet" : reviewer.name
+        }
+    }
+
+    private func badge(_ image: String, _ colour: Color) -> some View {
+        Image(systemName: image)
+            .font(.system(size: 7, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 11, height: 11)
+            .background(colour, in: Circle())
+            .offset(x: 3, y: 3)
     }
 }
 

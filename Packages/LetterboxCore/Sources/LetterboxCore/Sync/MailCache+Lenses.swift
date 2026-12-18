@@ -63,3 +63,20 @@ extension MailCache {
         }
     }
 }
+
+extension MailCache {
+    static func addLensLive(_ db: Database) throws {
+        try db.alter(table: "lensItem") { t in
+            t.add(column: "live", .jsonText)
+        }
+    }
+
+    /// Stores what Bitbucket or GitHub said about an item the cache knows.
+    public func setLive(_ live: LivePullRequest, for key: String) throws {
+        try writer.write { db in
+            guard var record = try LensItemRecord.fetchOne(db, key: key) else { return }
+            record.live = live
+            try record.update(db)
+        }
+    }
+}

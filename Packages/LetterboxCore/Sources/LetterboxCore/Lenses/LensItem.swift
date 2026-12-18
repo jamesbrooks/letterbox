@@ -28,6 +28,15 @@ public struct LensItemRecord: Codable, Sendable, Equatable, FetchableRecord, Per
     public var updated: Date
     /// The state auto-archive last acted on, so it acts once per state.
     public var autoArchived: LensState?
+    /// What Bitbucket or GitHub last said.
+    public var live: LivePullRequest?
+
+    /// Live state that was fetched after the newest email; older live state gives way to the emails.
+    public var currentLive: LivePullRequest? {
+        live.flatMap { $0.fetched >= updated ? $0 : nil }
+    }
+
+    public var effectiveState: LensState { currentLive?.state ?? state }
 }
 
 /// One thing a lens folder shows as a row: a pull request across all its emails and threads.
@@ -86,6 +95,8 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var events: [Entry]
     public var threads: [Thread]
     public var group: DayGroup
+    /// The last live state, shown in the card even while a newer email waits for a refresh.
+    public var live: LivePullRequest?
 
     public var id: String { key }
     public var emailCount: Int { events.count }
@@ -103,7 +114,19 @@ public struct LensItem: Sendable, Hashable, Identifiable {
 
     /// `repo · 3 emails`
     public var detailLine: String {
-        "\(repo) · \(emailCount) \(emailCount == 1 ? "email" : "emails")"
+        let base = "\(repo) · \(emailCount) \(emailCount == 1 ? "email" : "emails")"
+        guard let summary = live?.summary, !summary.isEmpty else { return base }
+        return base + " · " + summary
+    }
+
+    /// The item with a newer stored record applied, so an open card follows live refreshes.
+    public func with(_ record: LensItemRecord?, now: Date = .now) -> LensItem {
+        guard let record, record.key == key else { return self }
+        var item = self
+        item.state = record.effectiveState
+        item.live = record.live
+        item.group = Self.group(state: item.state, role: role, entries: events, live: record.currentLive, now: now)
+        return item
     }
 
     public var url: URL? {
@@ -131,12 +154,12 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         for message in sorted.reversed() where !threads.contains(where: { $0.accountID == message.accountID && $0.threadID == message.threadID }) {
             threads.append(Thread(accountID: message.accountID, threadID: message.threadID, newestMessageID: message.messageID))
         }
-        let state = record?.state ?? fold.state
+        let state = record?.effectiveState ?? fold.state
         let role = role(events: events, entries: entries)
         return LensItem(
             key: key, lens: last.lens, provider: last.provider, repo: last.repo, number: last.number,
             title: fold.title, state: state, role: role, events: entries, threads: threads,
-            group: group(state: state, role: role, entries: entries, now: now)
+            group: group(state: state, role: role, entries: entries, live: record?.currentLive, now: now), live: record?.live
         )
     }
 
@@ -150,11 +173,12 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         return .watching
     }
 
-    static func group(state: LensState, role: Role, entries: [Entry], now: Date) -> DayGroup {
+    static func group(state: LensState, role: Role, entries: [Entry], live: LivePullRequest? = nil, now: Date) -> DayGroup {
         if state.isDone {
             let last = entries.last?.date ?? .distantPast
             return now.timeIntervalSince(last) <= 7 * 86400 ? .doneThisWeek : .doneEarlier
         }
+        if let group = live?.group() { return group }
         switch role {
         case .reviewer:
             let asked = entries.last { $0.kind == .reviewRequested }?.date

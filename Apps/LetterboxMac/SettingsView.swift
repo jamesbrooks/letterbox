@@ -2,12 +2,16 @@ import AppKit
 import LetterboxCore
 import SwiftUI
 
-/// The Settings window holds only what config.toml can't: account sign-in and SMTP passwords, which live in the Keychain.
+/// The Settings window holds only what config.toml can't: account sign-in, SMTP passwords and the Bitbucket token, which live in the Keychain.
 struct SettingsView: View {
     let model: AppModel?
     let configStore: ConfigStore
     @State private var passwords: [String: String] = [:]
     @State private var saved: [String: Bool] = [:]
+    @State private var bitbucketUser = ""
+    @State private var bitbucketToken = ""
+    @State private var bitbucketSaved: String?
+    @State private var bitbucketProblem: String?
 
     private var config: AppConfig { configStore.config }
 
@@ -58,6 +62,23 @@ struct SettingsView: View {
                     }
                 }
             }
+            if let store = model?.mail.services?.bitbucketCredentials {
+                Section("Bitbucket") {
+                    Text(bitbucketSaved.map { "Live pull request state uses the read-only token saved for \($0)." } ?? "Add a read-only Bitbucket API token to show live pull request state.")
+                        .foregroundStyle(.secondary)
+                    TextField("Username", text: $bitbucketUser)
+                    HStack {
+                        SecureField(bitbucketSaved == nil ? "API token" : "Saved in the Keychain", text: $bitbucketToken)
+                        Button("Save") { saveBitbucket(store) }
+                            .disabled(bitbucketUser.trimmingCharacters(in: .whitespaces).isEmpty || bitbucketToken.isEmpty)
+                        Button("Remove") { removeBitbucket(store) }
+                            .disabled(bitbucketSaved == nil)
+                    }
+                    if let bitbucketProblem {
+                        Text(bitbucketProblem).foregroundStyle(.red)
+                    }
+                }
+            }
             Section {
                 Text("Everything else is set in config.toml, which syncs through iCloud Drive. Passwords never go there.")
                     .foregroundStyle(.secondary)
@@ -94,6 +115,10 @@ struct SettingsView: View {
     }
 
     private func load() {
+        if let login = (try? model?.mail.services?.bitbucketCredentials?.credentials()) ?? nil {
+            bitbucketSaved = login.username
+            bitbucketUser = login.username
+        }
         guard let store = model?.mail.services?.passwords else { return }
         for (name, server) in config.smtp {
             saved[name] = ((try? store.password(for: server.username)) ?? nil)?.isEmpty == false
@@ -106,6 +131,30 @@ struct SettingsView: View {
         passwords[name] = ""
         saved[name] = true
         model?.mail.smtpPasswordSaved()
+    }
+
+    private func saveBitbucket(_ store: any BitbucketCredentialStore) {
+        let username = bitbucketUser.trimmingCharacters(in: .whitespaces)
+        do {
+            try store.save(BitbucketCredentials(username: username, token: bitbucketToken.trimmingCharacters(in: .whitespacesAndNewlines)))
+            bitbucketSaved = username
+            bitbucketProblem = nil
+        } catch {
+            bitbucketProblem = "Couldn't save the token in the Keychain."
+        }
+        bitbucketToken = ""
+        model?.mail.bitbucketAccessChanged()
+    }
+
+    private func removeBitbucket(_ store: any BitbucketCredentialStore) {
+        do {
+            try store.remove()
+            bitbucketSaved = nil
+            bitbucketProblem = nil
+        } catch {
+            bitbucketProblem = "Couldn't remove the token from the Keychain."
+        }
+        model?.mail.bitbucketAccessChanged()
     }
 
     private func remove(_ server: AppConfig.SMTPServer, _ name: String) {

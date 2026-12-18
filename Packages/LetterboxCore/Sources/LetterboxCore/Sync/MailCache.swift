@@ -347,6 +347,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v13-refresh-stale-labels") { db in
             try db.execute(sql: "UPDATE syncState SET historyID = NULL")
         }
+        migrator.registerMigration("v14-lens-live") { db in
+            try addLensLive(db)
+        }
         return migrator
     }
 
