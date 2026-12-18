@@ -32,7 +32,7 @@ public final class ReaderStore {
     public private(set) var unsubscribedNow: [String: UnsubscribeRecord] = [:]
     /// Set while a folder has a lens, so a thread opened from search or another mailbox shows its lens item.
     @ObservationIgnored public var lensIdentity: LensIdentity?
-    /// The lenses some folder shows; mail of other lenses opens as a plain thread.
+    /// The lenses some folder shows, which open with every email of the item; inline lenses put their card over the thread alone.
     @ObservationIgnored public var lensKinds = Set(LensKind.allCases)
 
     @ObservationIgnored private let loader: BodyLoader?
@@ -99,6 +99,7 @@ public final class ReaderStore {
         guard let conversation else { return }
         openedAt = now()
         set(ConversationLayout.visible([conversation.message], opened: conversation.message))
+        presentation = ConversationPresentation.choose(for: conversation, messages: [])
         focusedID = conversation.message.messageID
         logIfReady()
         guard let loader else { return }

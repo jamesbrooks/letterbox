@@ -532,7 +532,12 @@ final class MessageCellView: NSTableCellView {
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
         setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet, conversation.code.map { "Code \(CodeDetector.display($0))" }].compactMap { $0 }.joined(separator: ", "))
-        if let item = conversation.lens { showLens(item, conversation: conversation, isSelected: isSelected) }
+        if let item = conversation.lens {
+            showLens(item, conversation: conversation, isSelected: isSelected)
+        } else if let item = conversation.inlineLens, copyValue == nil {
+            showPill(item, text: item.inlinePill(), isSelected: isSelected)
+            setAccessibilityLabel([accessibilityLabel(), item.inlinePill()].compactMap { $0 }.joined(separator: ", "))
+        }
         needsLayout = true
     }
 
@@ -543,12 +548,17 @@ final class MessageCellView: NSTableCellView {
         snippet.stringValue = item.snippetLine
         count.stringValue = ""
         copyValue = nil
+        showPill(item, text: item.stateTitle, isSelected: isSelected)
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.heading, item.stateTitle, item.detailLine, item.snippetLine].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// The chip as the item's state pill.
+    private func showPill(_ item: LensItem, text: String, isSelected: Bool) {
         chip.isHidden = false
-        chip.stringValue = item.stateTitle
+        chip.stringValue = text
         chip.textColor = .white
         chip.toolTip = nil
         chip.layer?.backgroundColor = NSColor(LensPill.colour(item)).withAlphaComponent(isSelected ? 0.9 : 1).cgColor
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.heading, item.stateTitle, item.detailLine, item.snippetLine].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// Copies the row's code when the click lands on its chip.

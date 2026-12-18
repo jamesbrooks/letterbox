@@ -23,8 +23,14 @@ public struct AppConfig: Equatable, Sendable {
     public var reader = Reader()
     public var shortcuts = Shortcuts()
     public var sidebar = Sidebar()
+    public var lenses = Lenses()
 
     public init() {}
+
+    /// `[lenses] inline`: lenses whose state shows on rows and in the reader outside lens folders.
+    public struct Lenses: Equatable, Sendable {
+        public var inline: [LensKind] = [.orders]
+    }
 
     public struct Sync: Equatable, Sendable {
         public var recentMessages = 1500

@@ -74,6 +74,15 @@ public enum ConfigParser {
         if let shortcuts = try root.table("shortcuts") {
             config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
         }
+        if let lenses = try root.table("lenses"), let inline = try lenses.strings("inline") {
+            config.lenses.inline = []
+            for value in inline {
+                guard let kind = LensKind(rawValue: value.lowercased()) else {
+                    throw lenses.error("inline", "\"\(value)\" in lenses.inline isn't a lens Letterbox knows; use \(LensKind.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", "))")
+                }
+                if !config.lenses.inline.contains(kind) { config.lenses.inline.append(kind) }
+            }
+        }
         if let sidebar = try root.table("sidebar") {
             config.sidebar = try self.sidebar(from: sidebar, accountIDs: Set(config.accounts.map(\.id)))
         }

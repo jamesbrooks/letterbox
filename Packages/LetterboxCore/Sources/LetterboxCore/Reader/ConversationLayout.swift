@@ -8,7 +8,7 @@ public enum ConversationPresentation: Sendable, Equatable {
     case lens(LensItem)
 
     public static func choose(for conversation: Conversation, messages: [CachedMessage]) -> ConversationPresentation {
-        conversation.lens.map { .lens($0) } ?? .mailStack
+        (conversation.lens ?? conversation.inlineLens).map { .lens($0) } ?? .mailStack
     }
 
     public var lensItem: LensItem? {

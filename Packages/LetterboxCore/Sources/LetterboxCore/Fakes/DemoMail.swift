@@ -397,7 +397,7 @@ public enum DemoMail {
         return [
             DemoOrder(id: "order1", labels: [ordersLabel], from: from, subject: "Your Northwind Supplies order #NW-48213 is confirmed", minutesAgo: 2 * 1440, text: "",
                       html: markup("OrderProcessing") + "<h2>Thanks for your order</h2><p>Cedar planter box and Potting mix 30 L.</p><p><a href=\"https://northwind.example/orders/NW-48213\">View your order</a></p>"),
-            DemoOrder(id: "order2", labels: [ordersLabel, "UNREAD"], from: from, subject: "Your order #NW-48213 has shipped", minutesAgo: 70, text: "",
+            DemoOrder(id: "order2", labels: [ordersLabel, "INBOX", "UNREAD"], from: from, subject: "Your order #NW-48213 has shipped", minutesAgo: 70, text: "",
                       html: markup("OrderInTransit") + "<h2>Your order is on its way</h2><p><a href=\"https://track.parcels.example/NW48213\">Track your parcel</a></p>"),
             DemoOrder(id: "order3", labels: [ordersLabel], from: "Harbour Books <shipment-tracking@harbourbooks.example>", subject: "Shipped: ‘The Tidewater Atlas’", minutesAgo: 3 * 1440,
                       text: "Your package was shipped! Order # 301-5550123-7788. Arriving Friday."),

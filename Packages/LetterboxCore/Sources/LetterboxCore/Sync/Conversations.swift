@@ -38,6 +38,8 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var signInLink: String?
     /// The lens item this row stands for, across all its threads; the row then shows the newest of its emails.
     public var lens: LensItem?
+    /// Outside lens folders, the item of an inline lens this thread's mail belongs to; the row stays a thread.
+    public var inlineLens: LensItem?
 
     public var id: String { lens.map { "lens/\($0.key)" } ?? "\(accountID)/\(threadID)" }
     public var date: Date { message.date }
@@ -133,12 +135,15 @@ public struct MailSnapshot: Sendable {
     public let messages: [CachedMessage]
     /// Lens items' stored state, by key.
     public let lensRecords: [String: LensItemRecord]
+    /// Lens mail by item and by thread, for inline lenses.
+    public let lensIndex: LensIndex
     private let mailboxes: [Mailbox: [Conversation]]
 
     public init(messages: [CachedMessage], lensRecords: [String: LensItemRecord] = [:]) {
         messageCount = messages.count
         self.messages = messages
         self.lensRecords = lensRecords
+        lensIndex = LensIndex(messages: messages)
         var mailboxes: [Mailbox: [Conversation]] = [:]
         for mailbox in Mailbox.allCases {
             mailboxes[mailbox] = Conversation.build(from: messages, labelID: mailbox.labelID)

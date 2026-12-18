@@ -67,6 +67,9 @@ archive = "ctrl+cmd+a"
 # lens = "pull-requests"                              # optional: one row per pull request, grouped by who it waits on
 # auto_archive = ["merged", "declined"]               # optional, needs lens: archive an item's emails when it gets there
 
+# [lenses]
+# inline = ["orders"]   # lenses whose state pill and card show in every mailbox; [] turns it off
+
 [macos]
 # any top-level key can be overridden per platform, e.g.
 # theme = "slate"

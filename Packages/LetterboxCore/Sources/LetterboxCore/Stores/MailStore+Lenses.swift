@@ -7,9 +7,22 @@ extension MailStore {
         return config.sidebar.folders.first { $0.name == name && $0.lens != nil }
     }
 
-    /// Who "you" are in lens mail; nil when no folder has a lens, so the reader shows plain threads.
+    /// Who "you" are in lens mail; nil when no folder has a lens and no lens is inline, so the reader shows plain threads.
     public var lensIdentity: LensIdentity? {
-        config.sidebar.folders.contains { $0.lens != nil } ? LensIdentity(config: config) : nil
+        config.sidebar.folders.contains { $0.lens != nil } || !config.lenses.inline.isEmpty ? LensIdentity(config: config) : nil
+    }
+
+    /// The lenses `[lenses] inline` shows outside lens folders.
+    public var inlineLensKinds: Set<LensKind> {
+        Set(config.lenses.inline)
+    }
+
+    /// Rows outside lens folders with their inline lens items; `extra` holds fetched mail the cache doesn't.
+    func withInlineLenses(_ conversations: [Conversation], extra: [CachedMessage] = []) -> [Conversation] {
+        let kinds = inlineLensKinds
+        guard !kinds.isEmpty, !conversations.isEmpty else { return conversations }
+        return Conversation.withInlineLenses(conversations, kinds: kinds, index: snapshot.lensIndex, extra: extra.isEmpty ? .empty : LensIndex(messages: extra),
+                                             records: snapshot.lensRecords, me: LensIdentity(config: config))
     }
 
     /// The lenses the configured folders show.
@@ -144,7 +157,8 @@ extension MailStore {
     }
 
     func refreshLive(_ keys: [String], reason: LensLiveRefresher.Reason) {
-        guard let refresher = services?.liveRefresher, !keys.isEmpty, let me = lensIdentity else { return }
+        guard let refresher = services?.liveRefresher, !keys.isEmpty, let me = lensIdentity,
+              lensKinds.contains(.pullRequests) || inlineLensKinds.contains(.pullRequests) else { return }
         Task { await refresher.refresh(keys, reason: reason, me: me) }
     }
 

@@ -998,13 +998,13 @@ public final class MailStore {
             conversations = lensRows!.items + lensRows!.others
             refreshLive(lensRows!.items.compactMap { $0.lens }.filter { $0.lens == .pullRequests && $0.state == .open }.map(\.key), reason: .folderShown)
         } else if let search {
-            conversations = search.local
-            older = search.olderConversations()
+            conversations = withInlineLenses(search.local)
+            older = withInlineLenses(search.olderConversations(), extra: search.older.values.flatMap { $0 })
         } else {
             switch selection {
-            case .unified(let mailbox): conversations = heldForFill(snapshot.conversations(mailbox, accountID: nil))
-            case .account(let id, let mailbox): conversations = heldForFill(snapshot.conversations(mailbox, accountID: id))
-            case .label, .folder: conversations = liveConversations().conversations
+            case .unified(let mailbox): conversations = withInlineLenses(heldForFill(snapshot.conversations(mailbox, accountID: nil)))
+            case .account(let id, let mailbox): conversations = withInlineLenses(heldForFill(snapshot.conversations(mailbox, accountID: id)))
+            case .label, .folder: conversations = withInlineLenses(liveConversations().conversations, extra: labelMessages)
             }
         }
         let visible = { (list: [Conversation]) in

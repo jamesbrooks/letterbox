@@ -231,14 +231,14 @@ public struct OrderLens: Lens {
 
 /// Arrival dates in order mail, and how a row says them.
 public enum OrderDates {
-    /// "Arrives Thursday", "Arrives today", "Arrives 24 Dec", "Was due 18 Dec".
-    public static func arrivalLine(_ date: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+    /// "Arrives Thursday", "Arrives today", "Arrives 24 Dec", "Was due 18 Dec"; `short` gives "Arrives Thu".
+    public static func arrivalLine(_ date: Date, now: Date, short: Bool = false, calendar: Calendar = .current, locale: Locale = .current) -> String {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: date)).day ?? 0
         switch days {
         case ..<0: return "Was due \(dayMonth(date, calendar: calendar, locale: locale))"
         case 0: return "Arrives today"
         case 1: return "Arrives tomorrow"
-        case 2...6: return "Arrives \(format("EEEE", date, calendar: calendar, locale: locale))"
+        case 2...6: return "Arrives \(format(short ? "EEE" : "EEEE", date, calendar: calendar, locale: locale))"
         default: return "Arrives \(dayMonth(date, calendar: calendar, locale: locale))"
         }
     }

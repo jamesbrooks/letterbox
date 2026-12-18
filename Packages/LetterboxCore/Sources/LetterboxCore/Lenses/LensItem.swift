@@ -266,6 +266,22 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         return OrderDates.arrivalLine(arrives, now: now, calendar: calendar, locale: locale)
     }
 
+    /// The pill's short detail outside lens folders: "Arrives Thu" for an order on its way, "Due Dec 17" for a task.
+    public func inlineDetail(now: Date = .now, calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        switch lens {
+        case .orders:
+            guard !state.isDone, let arrives = order?.arrives else { return nil }
+            return OrderDates.arrivalLine(arrives, now: now, short: true, calendar: calendar, locale: locale)
+        case .tasks: return state.isDone ? nil : dueLine
+        case .pullRequests, .builds: return nil
+        }
+    }
+
+    /// The inline pill: the state, then its short detail.
+    public func inlinePill(now: Date = .now) -> String {
+        [stateTitle, inlineDetail(now: now)].compactMap { $0 }.joined(separator: " · ")
+    }
+
     /// The card's timeline, newest first; consecutive task comments fold into one line.
     public var timeline: [TimelineLine] {
         var lines: [TimelineLine] = []
