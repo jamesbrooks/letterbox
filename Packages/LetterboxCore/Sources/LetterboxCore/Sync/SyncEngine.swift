@@ -186,6 +186,8 @@ public actor SyncEngine {
         let cachedThreads = Set(try cache.threadMessageCounts(for: accountID).keys)
         var affected = Set<String>()
         var deleted: [String] = []
+        var labelChanges: [MailCache.LabelChange] = []
+        var relevantAdds: [String: String] = [:]
         let kept = Self.windowLabels.union(pinned)
         let relevant = { (labels: [String]?) in (labels ?? []).contains(where: kept.contains) }
 
@@ -198,16 +200,18 @@ public actor SyncEngine {
             }
             deleted += (record.messagesDeleted ?? []).map(\.message.id)
             for change in record.labelsAdded ?? [] {
-                let updated = try cache.updateLabels(messageID: change.message.id, accountID: accountID, adding: change.labelIds, removing: [])
-                if !updated && relevant(change.labelIds) { affected.insert(change.message.threadId) }
+                labelChanges.append(.init(messageID: change.message.id, adding: change.labelIds))
+                if relevant(change.labelIds) { relevantAdds[change.message.id] = change.message.threadId }
             }
             for change in record.labelsRemoved ?? [] {
-                try cache.updateLabels(messageID: change.message.id, accountID: accountID, adding: [], removing: change.labelIds)
+                labelChanges.append(.init(messageID: change.message.id, removing: change.labelIds))
             }
         }
+        let cached = try cache.cachedMessageIDs(Set(relevantAdds.keys), accountID: accountID)
+        for (messageID, threadID) in relevantAdds where !cached.contains(messageID) { affected.insert(threadID) }
 
         let threads = affected.isEmpty ? [] : try await fetchThreads(Array(affected))
-        try cache.applyHistory(deleting: deleted, replacing: threads, for: accountID)
+        try cache.applyHistory(labelChanges: labelChanges, deleting: deleted, replacing: threads, for: accountID)
         if !records.isEmpty {
             try cache.replaceLabels(try await client.labels(), for: accountID)
             try cache.prune(accountID: accountID, limit: limit, pinned: pinned)

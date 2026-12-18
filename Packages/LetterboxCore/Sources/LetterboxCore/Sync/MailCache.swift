@@ -419,13 +419,36 @@ public final class MailCache: Sendable {
         }
     }
 
-    /// Deletes and refetched threads land in one write, so a replaced message (an updated draft) never briefly disappears.
-    public func applyHistory(deleting messageIDs: [String], replacing threads: [GmailThread], for accountID: String) throws {
-        guard !messageIDs.isEmpty || !threads.isEmpty else { return }
+    public struct LabelChange: Sendable, Equatable {
+        public var messageID: String
+        public var adding: [String]
+        public var removing: [String]
+
+        public init(messageID: String, adding: [String] = [], removing: [String] = []) {
+            self.messageID = messageID
+            self.adding = adding
+            self.removing = removing
+        }
+    }
+
+    /// Label changes, deletes and refetched threads land in one write, so a replaced message (an updated draft) never briefly disappears.
+    public func applyHistory(labelChanges: [LabelChange] = [], deleting messageIDs: [String], replacing threads: [GmailThread], for accountID: String) throws {
+        guard !labelChanges.isEmpty || !messageIDs.isEmpty || !threads.isEmpty else { return }
         try writer.write { db in
+            for change in labelChanges {
+                try Self.updateLabels(db, messageID: change.messageID, accountID: accountID, adding: change.adding, removing: change.removing)
+            }
+            guard !messageIDs.isEmpty || !threads.isEmpty else { return }
             try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).deleteAll(db)
             for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
             try Self.overlayPending(db, accountID: accountID)
+        }
+    }
+
+    public func cachedMessageIDs(_ messageIDs: Set<String>, accountID: String) throws -> Set<String> {
+        guard !messageIDs.isEmpty else { return [] }
+        return try writer.read { db in
+            Set(try String.fetchAll(db, CachedMessage.select(Column("messageID")).filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID")))))
         }
     }
 
@@ -451,15 +474,21 @@ public final class MailCache: Sendable {
 
     @discardableResult
     public func updateLabels(messageID: String, accountID: String, adding: [String], removing: [String]) throws -> Bool {
-        try writer.write { db in
-            guard var message = try CachedMessage.fetchOne(db, key: ["accountID": accountID, "messageID": messageID]) else { return false }
-            var labels = message.labelIDs.filter { !removing.contains($0) }
-            for label in adding where !labels.contains(label) { labels.append(label) }
+        try writer.write { db in try Self.updateLabels(db, messageID: messageID, accountID: accountID, adding: adding, removing: removing) }
+    }
+
+    /// Writes nothing when the labels end up as they were, so observers of `message` aren't woken.
+    @discardableResult
+    private static func updateLabels(_ db: Database, messageID: String, accountID: String, adding: [String], removing: [String]) throws -> Bool {
+        guard var message = try CachedMessage.fetchOne(db, key: ["accountID": accountID, "messageID": messageID]) else { return false }
+        var labels = message.labelIDs.filter { !removing.contains($0) }
+        for label in adding where !labels.contains(label) { labels.append(label) }
+        if labels != message.labelIDs {
             message.labelIDs = labels
             try message.update(db)
-            try Self.overlayPending(db, accountID: accountID, messageIDs: [messageID])
-            return true
         }
+        try overlayPending(db, accountID: accountID, messageIDs: [messageID])
+        return true
     }
 
     public func messages(accountIDs: [String]? = nil) throws -> [CachedMessage] {
