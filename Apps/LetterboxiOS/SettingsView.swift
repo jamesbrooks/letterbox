@@ -1,7 +1,7 @@
 import LetterboxCore
 import SwiftUI
 
-/// Only what config.toml can't hold: sign-in, the push relay secret and the config folder.
+/// Only what config.toml can't hold: sign-in, SMTP passwords, the push relay secret and the config folder.
 struct SettingsView: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var relaySecret = ""
     @State private var relaySecretSaved = false
     @State private var relayError: String?
+    @State private var smtpPasswords: [String: String] = [:]
+    @State private var smtpSaved: [String: Bool] = [:]
+    @State private var smtpError: String?
 
     var body: some View {
         NavigationStack {
@@ -29,6 +32,32 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+                .listRowBackground(theme.color(.list))
+                Section {
+                    ForEach(smtpServers, id: \.0) { name, server in
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("\(server.username) on \(server.host)")
+                                .font(.footnote)
+                                .foregroundStyle(theme.color(.secondaryText))
+                            SecureField(smtpSaved[name] == true ? "Saved in the Keychain" : "Password", text: Binding(get: { smtpPasswords[name] ?? "" }, set: { smtpPasswords[name] = $0 }))
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .accessibilityIdentifier("smtpPassword-\(name)")
+                            HStack {
+                                Button("Save") { saveSMTP(name, server) }
+                                    .disabled((smtpPasswords[name] ?? "").isEmpty)
+                                Spacer()
+                                Button("Remove", role: .destructive) { removeSMTP(name, server) }
+                                    .disabled(smtpSaved[name] != true)
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                } header: {
+                    Text("Outgoing mail")
+                } footer: {
+                    Text(smtpError ?? (smtpServers.isEmpty ? "No [smtp] servers in config.toml." : "Passwords stay in the Keychain, never in config.toml."))
                 }
                 .listRowBackground(theme.color(.list))
                 Section {
@@ -71,10 +100,41 @@ struct SettingsView: View {
                 }
             }
         }
-        .onAppear { relaySecretSaved = ((try? model.relaySecrets.secret()) ?? nil)?.isEmpty == false }
+        .onAppear {
+            relaySecretSaved = ((try? model.relaySecrets.secret()) ?? nil)?.isEmpty == false
+            refreshSMTP()
+        }
         .environment(\.theme, app.theme)
         .preferredColorScheme(app.theme.colorScheme)
         .tint(app.theme.color(.accent))
+    }
+
+    private var smtpServers: [(String, AppConfig.SMTPServer)] {
+        (model.config?.smtp ?? [:]).sorted { $0.key < $1.key }.map { ($0.key, $0.value) }
+    }
+
+    private func refreshSMTP() {
+        guard let store = model.mail.services?.passwords else { return }
+        for (name, server) in smtpServers {
+            smtpSaved[name] = ((try? store.password(for: server.username)) ?? nil)?.isEmpty == false
+        }
+    }
+
+    private func saveSMTP(_ name: String, _ server: AppConfig.SMTPServer) {
+        guard let password = smtpPasswords[name], !password.isEmpty else { return }
+        do {
+            try model.saveSMTPPassword(password, server: name)
+            smtpPasswords[name] = ""
+            smtpError = nil
+        } catch {
+            smtpError = "Couldn't save it in the Keychain: \(error.localizedDescription)"
+        }
+        refreshSMTP()
+    }
+
+    private func removeSMTP(_ name: String, _ server: AppConfig.SMTPServer) {
+        try? model.mail.services?.passwords.removePassword(for: server.username)
+        refreshSMTP()
     }
 
     private func saveRelaySecret() {

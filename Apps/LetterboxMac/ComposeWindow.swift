@@ -3,31 +3,6 @@ import LetterboxCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One compose window: its store and editor, released together when it closes.
-@MainActor
-@Observable
-final class ComposeSession {
-    let store: ComposeStore
-    let squire: SquireEditor
-    let fallback: FallbackEditor
-    var passwordPrompt: PasswordPrompt?
-    @ObservationIgnored weak var window: NSWindow?
-
-    init(store: ComposeStore, theme: Theme) {
-        self.store = store
-        squire = SquireEditor(initialHTML: store.initialHTML, theme: theme.composerVariables(lightPage: ComposeHTML.setsOwnColours(store.initialHTML)), focusOnLoad: !store.draft.to.isEmpty)
-        fallback = FallbackEditor(initialHTML: store.initialHTML)
-        squire.onChange = { [weak store] in store?.edited() }
-        squire.onAttachment = { [weak store] in store?.addAttachments([$0]) }
-        store.currentHTML = { [weak self] in
-            guard let self else { return "" }
-            return await self.editor.html()
-        }
-    }
-
-    var editor: any ComposeEditor { squire.failed ? fallback : squire }
-}
-
 /// Opens compose windows like Mail's and asks about the draft when one closes.
 @MainActor
 final class ComposeWindows: NSObject, NSWindowDelegate {
@@ -132,23 +107,6 @@ final class ComposeWindows: NSObject, NSWindowDelegate {
         closing.remove(key)
         model?.isComposeKey = false
         Log.ui.info("Closed a compose window; \(self.sessions.count) open")
-    }
-}
-
-struct PasswordPrompt: Identifiable, Equatable {
-    var server: String
-    var username: String
-    var id: String { server }
-}
-
-extension Theme {
-    /// A light page, like Mail's, when the draft carries the sender's own colours in a dark theme.
-    func composerVariables(lightPage: Bool) -> [String: String] {
-        guard lightPage, colorScheme == .dark else {
-            return ["--text": self[.text].css, "--secondary": self[.secondaryText].css, "--accent": self[.accent].css, "--background": "transparent"]
-        }
-        let light = ReaderPalette.light
-        return ["--text": light.text, "--secondary": light.secondaryText, "--accent": light.accent, "--background": self[.emailBackground].css, "color-scheme": "light"]
     }
 }
 
@@ -301,7 +259,7 @@ struct ComposeView: View {
         panel.beginSheetModal(for: window) { response in
             guard response == .OK else { return }
             let urls = panel.urls
-            Task { @MainActor in session.store.addAttachments(await Self.load(urls)) }
+            Task { @MainActor in session.store.addAttachments(await OutgoingAttachment.load(urls)) }
         }
     }
 
@@ -312,7 +270,7 @@ struct ComposeView: View {
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
             Task { @MainActor in
-                guard let image = await Self.load([url]).first else { return }
+                guard let image = await OutgoingAttachment.load([url]).first else { return }
                 session.squire.run("image", "data:\(image.mimeType);base64,\(image.data.base64EncodedString())")
             }
         }
@@ -322,16 +280,8 @@ struct ComposeView: View {
         for provider in providers {
             _ = provider.loadObject(ofClass: URL.self) { @Sendable url, _ in
                 guard let url else { return }
-                Task { @MainActor in session.store.addAttachments(await Self.load([url])) }
+                Task { @MainActor in session.store.addAttachments(await OutgoingAttachment.load([url])) }
             }
-        }
-    }
-
-    @concurrent static func load(_ urls: [URL]) async -> [OutgoingAttachment] {
-        urls.compactMap { url in
-            guard let data = try? Data(contentsOf: url) else { return nil }
-            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
-            return OutgoingAttachment(filename: url.lastPathComponent, mimeType: type, data: data)
         }
     }
 }
@@ -361,23 +311,19 @@ private struct FormattingBar: View {
     let insertImage: () -> Void
     let addLink: () -> Void
 
-    static let fonts = [("System", ""), ("Helvetica", "Helvetica, Arial, sans-serif"), ("Georgia", "Georgia, serif"), ("Times", "'Times New Roman', Times, serif"), ("Menlo", "Menlo, Monaco, monospace")]
-    static let sizes = [("Small", "12px"), ("Normal", ""), ("Large", "18px"), ("Huge", "24px")]
-    static let colours = [("Default", ""), ("Red", "#d0312d"), ("Orange", "#e67e22"), ("Green", "#2e8b57"), ("Blue", "#1f6fd1"), ("Purple", "#8e44ad"), ("Grey", "#7f8c8d")]
-
     var body: some View {
         let state = editor.state
         HStack(spacing: 2) {
             Menu {
-                ForEach(Self.fonts, id: \.0) { name, value in Button(name) { editor.run("font", value) } }
+                ForEach(ComposeFormats.fonts, id: \.0) { name, value in Button(name) { editor.run("font", value) } }
             } label: { Image(systemName: "textformat") }
                 .menuStyle(.borderlessButton).fixedSize().help("Font")
             Menu {
-                ForEach(Self.sizes, id: \.0) { name, value in Button(name) { editor.run("size", value) } }
+                ForEach(ComposeFormats.sizes, id: \.0) { name, value in Button(name) { editor.run("size", value) } }
             } label: { Image(systemName: "textformat.size") }
                 .menuStyle(.borderlessButton).fixedSize().help("Size")
             Menu {
-                ForEach(Self.colours, id: \.0) { name, value in Button(name) { editor.run("color", value) } }
+                ForEach(ComposeFormats.colours, id: \.0) { name, value in Button(name) { editor.run("color", value) } }
             } label: { Image(systemName: "paintpalette") }
                 .menuStyle(.borderlessButton).fixedSize().help("Colour")
             separator

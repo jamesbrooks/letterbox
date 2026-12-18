@@ -51,6 +51,10 @@ struct MailboxesView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Settings", systemImage: "gearshape") { showsSettings = true }
             }
+            ToolbarSpacer(placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                ComposeButton(model: model)
+            }
         }
         .safeAreaInset(edge: .top) { Banners(app: app, mail: mail) }
         .sheet(isPresented: $showsSettings) { SettingsView(app: app, model: model) }

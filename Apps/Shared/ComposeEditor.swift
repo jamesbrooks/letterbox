@@ -1,7 +1,37 @@
-import AppKit
 import LetterboxCore
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
+
+/// One message being written: its store and editor, released together when it closes.
+@MainActor
+@Observable
+final class ComposeSession: Identifiable {
+    let store: ComposeStore
+    let squire: SquireEditor
+    let fallback: FallbackEditor
+    var passwordPrompt: PasswordPrompt?
+    #if os(macOS)
+    @ObservationIgnored weak var window: NSWindow?
+    #endif
+
+    nonisolated let id: UUID
+
+    init(store: ComposeStore, theme: Theme) {
+        self.store = store
+        id = store.id
+        squire = SquireEditor(initialHTML: store.initialHTML, theme: theme.composerVariables(lightPage: ComposeHTML.setsOwnColours(store.initialHTML)), focusOnLoad: !store.draft.to.isEmpty)
+        fallback = FallbackEditor(initialHTML: store.initialHTML)
+        squire.onChange = { [weak store] in store?.edited() }
+        squire.onAttachment = { [weak store] in store?.addAttachments([$0]) }
+        store.currentHTML = { [weak self] in
+            guard let self else { return "" }
+            return await self.editor.html()
+        }
+    }
+
+    var editor: any ComposeEditor { squire.failed ? fallback : squire }
+}
 
 /// What the compose window needs from an editor, whichever one is in use.
 @MainActor
@@ -55,9 +85,16 @@ final class SquireEditor: NSObject, ComposeEditor, WKNavigationDelegate, WKScrip
         content.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
         content.add(WeakMessageHandler(self), contentWorld: world, name: "composer")
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        #if os(macOS)
         webView.setValue(false, forKey: "drawsBackground")
-        webView.navigationDelegate = self
         webView.allowsMagnification = false
+        #else
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.keyboardDismissMode = .interactive
+        #endif
+        webView.navigationDelegate = self
         self.webView = webView
         webView.loadFileURL(folder.appending(path: "composer.html"), allowingReadAccessTo: folder)
         watchdog = Task { [weak self] in
@@ -100,8 +137,16 @@ final class SquireEditor: NSObject, ComposeEditor, WKNavigationDelegate, WKScrip
 
     func focus() {
         guard isReady, let webView else { return }
-        webView.window?.makeFirstResponder(webView)
+        takeFocus(webView)
         webView.callAsyncJavaScript("letterbox.focus()", in: nil, in: world) { _ in }
+    }
+
+    private func takeFocus(_ webView: WKWebView) {
+        #if os(macOS)
+        webView.window?.makeFirstResponder(webView)
+        #else
+        webView.becomeFirstResponder()
+        #endif
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -110,7 +155,7 @@ final class SquireEditor: NSObject, ComposeEditor, WKNavigationDelegate, WKScrip
         case "ready":
             isReady = true
             watchdog?.cancel()
-            if focusOnLoad, let webView { webView.window?.makeFirstResponder(webView) }
+            if focusOnLoad, let webView { takeFocus(webView) }
             webView?.callAsyncJavaScript("letterbox.theme(theme); letterbox.setHTML(html, focus)", arguments: ["theme": theme, "html": initialHTML, "focus": focusOnLoad], in: nil, in: world) { result in
                 if case .failure(let error) = result { Log.ui.error("Couldn't load the draft into Squire: \(error.localizedDescription, privacy: .public)") }
             }
@@ -173,27 +218,6 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-struct SquireView: NSViewRepresentable {
-    let editor: SquireEditor
-
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
-        if let webView = editor.webView {
-            webView.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(webView)
-            NSLayoutConstraint.activate([
-                webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-                webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-                webView.topAnchor.constraint(equalTo: container.topAnchor),
-                webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            ])
-        }
-        return container
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
 /// The fallback when Squire can't load: native rich text for the new part, with any quoted original kept as it was.
 @MainActor
 @Observable
@@ -214,4 +238,47 @@ final class FallbackEditor: ComposeEditor {
     }
 
     func run(_ command: String, _ argument: String?) {}
+}
+
+/// An SMTP server that needs its password before a message can go.
+struct PasswordPrompt: Identifiable, Equatable {
+    var server: String
+    var username: String
+    var id: String { server }
+}
+
+/// The formatting choices offered on both platforms, kept to a few so sent mail stays simple.
+enum ComposeFormats {
+    static let fonts = [("System", ""), ("Helvetica", "Helvetica, Arial, sans-serif"), ("Georgia", "Georgia, serif"), ("Times", "'Times New Roman', Times, serif"), ("Menlo", "Menlo, Monaco, monospace")]
+    static let sizes = [("Small", "12px"), ("Normal", ""), ("Large", "18px"), ("Huge", "24px")]
+    static let colours = [("Default", ""), ("Red", "#d0312d"), ("Orange", "#e67e22"), ("Green", "#2e8b57"), ("Blue", "#1f6fd1"), ("Purple", "#8e44ad"), ("Grey", "#7f8c8d")]
+}
+
+extension Theme {
+    /// A light page, like Mail's, when the draft carries the sender's own colours in a dark theme.
+    func composerVariables(lightPage: Bool) -> [String: String] {
+        #if os(iOS)
+        let size = ["--font-size": "17px"]
+        #else
+        let size: [String: String] = [:]
+        #endif
+        guard lightPage, colorScheme == .dark else {
+            return size.merging(["--text": self[.text].css, "--secondary": self[.secondaryText].css, "--accent": self[.accent].css, "--background": "transparent"]) { $1 }
+        }
+        let light = ReaderPalette.light
+        return size.merging(["--text": light.text, "--secondary": light.secondaryText, "--accent": light.accent, "--background": self[.emailBackground].css, "color-scheme": "light"]) { $1 }
+    }
+}
+
+extension OutgoingAttachment {
+    /// Reads picked files into attachments, typed by extension.
+    @concurrent static func load(_ urls: [URL]) async -> [OutgoingAttachment] {
+        urls.compactMap { url in
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            let type = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            return OutgoingAttachment(filename: url.lastPathComponent, mimeType: type, data: data)
+        }
+    }
 }

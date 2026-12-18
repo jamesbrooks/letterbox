@@ -68,6 +68,9 @@ targets:
     sources:
       - Apps/LetterboxiOS
       - Apps/Shared
+      - path: Resources/Composer
+        type: folder
+        buildPhase: resources
     configFiles:
       Debug: Config/Letterbox.xcconfig
       Release: Config/Letterbox.xcconfig

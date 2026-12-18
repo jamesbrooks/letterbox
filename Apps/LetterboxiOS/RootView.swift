@@ -29,8 +29,25 @@ struct RootView: View {
                             }
                         }
                 }
-                .overlay(alignment: .bottom) { ActionToastView(model: model) }
+                .overlay(alignment: .bottom) {
+                    VStack(spacing: 8) {
+                        OutboxToasts(model: model)
+                        ActionToastView(model: model)
+                    }
+                    .padding(.bottom, model.toast == nil ? 64 : 0)
+                }
                 .animation(.snappy, value: model.toast)
+                .animation(.snappy, value: model.mail.undoableSend)
+                .animation(.snappy, value: model.mail.outbox)
+                .sheet(item: Binding(get: { model.composing }, set: { model.composing = $0 })) { session in
+                    ComposeView(model: model, session: session)
+                        .environment(\.theme, app.theme)
+                        .preferredColorScheme(app.theme.colorScheme)
+                        .tint(app.theme.color(.accent))
+                }
+                .passwordAlert(Binding(get: { model.composing == nil ? model.mail.passwordNeeded.map { PasswordPrompt(server: $0.server, username: $0.username) } : nil }, set: { if $0 == nil { model.mail.passwordNeeded = nil } })) { password, prompt in
+                    try? model.saveSMTPPassword(password, server: prompt.server)
+                }
                 .onAppear { model.undoManager = undoManager }
                 .onChange(of: undoManager) { model.undoManager = undoManager }
             } else {

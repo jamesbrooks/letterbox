@@ -106,6 +106,12 @@ struct MessageListView: View {
             .disabled(!isEditing && mail.rowIDs.isEmpty)
             .accessibilityIdentifier("editButton")
         }
+        if !isEditing {
+            ToolbarSpacer(placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                ComposeButton(model: model)
+            }
+        }
         if isEditing {
             ToolbarItem(placement: .topBarLeading) {
                 if selected.count == mail.rowIDs.count && !selected.isEmpty {
@@ -247,5 +253,16 @@ private struct MessageRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// New Message, at the bottom right as in Mail.
+struct ComposeButton: View {
+    let model: AppModel
+
+    var body: some View {
+        Button("New Message", systemImage: "square.and.pencil") { model.compose(.new) }
+            .disabled(!model.mail.isConfigured)
+            .accessibilityIdentifier("compose")
     }
 }

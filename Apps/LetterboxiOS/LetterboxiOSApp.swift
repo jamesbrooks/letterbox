@@ -21,7 +21,9 @@ struct LetterboxiOSApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active: app.becameActive()
-                    case .background: AppState.scheduleRefresh()
+                    case .background:
+                        AppState.scheduleRefresh()
+                        app.model?.finishOutboxInBackground()
                     default: break
                     }
                 }
@@ -195,12 +197,14 @@ final class AppModel {
     private(set) var theme = Theme.baseline
     /// The last action, offered for undo at the bottom of the screen for a few seconds.
     var toast: ActionToast?
+    /// The message being written, shown as a sheet.
+    var composing: ComposeSession?
     /// The window's undo manager, which shake to undo also uses.
     @ObservationIgnored weak var undoManager: UndoManager?
     @ObservationIgnored var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var badgeCount: Int?
     @ObservationIgnored private let isDemo: Bool
-    @ObservationIgnored private var config: AppConfig?
+    @ObservationIgnored private(set) var config: AppConfig?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Why the relay can't push the badge to this phone, for the banner.

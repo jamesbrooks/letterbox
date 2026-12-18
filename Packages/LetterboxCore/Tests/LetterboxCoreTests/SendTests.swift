@@ -213,6 +213,31 @@ struct SendTests {
         #expect(try await outbox.undo(id) == nil)
     }
 
+    @Test func finishPendingWaitsOutTheUndoWindowThenSends() async throws {
+        let smtp = RecordingSMTPTransport()
+        let outbox = await outbox(smtp: smtp)
+        try await outbox.enqueue(draft(), delay: 5)
+        let clock = clock
+        let slept = Locked<[TimeInterval]>([])
+        await outbox.finishPending(until: clock.now().addingTimeInterval(30)) { seconds in
+            slept.withLock { $0.append(seconds) }
+            clock.advance(seconds)
+        }
+        #expect(slept.withLock { $0 } == [5])
+        #expect(smtp.transactions.count == 1)
+        #expect(try await outbox.items().isEmpty)
+    }
+
+    @Test func finishPendingStopsAtTheDeadlineAndSkipsPasswordWaits() async throws {
+        let smtp = RecordingSMTPTransport()
+        let outbox = await outbox(smtp: smtp, passwords: MemorySMTPPasswordStore())
+        try await outbox.enqueue(draft(), delay: 0)
+        try await outbox.enqueue(draft(), delay: 60)
+        await outbox.finishPending(until: clock.now().addingTimeInterval(30)) { _ in Issue.record("Nothing is due before the deadline") }
+        #expect(smtp.transactions.isEmpty)
+        #expect(try await outbox.items().map(\.waitingForPassword) == [true, false])
+    }
+
     @Test func offlineQueuePersistsAndDrainsLater() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "outbox-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: file) }

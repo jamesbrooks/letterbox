@@ -38,7 +38,7 @@ struct ConversationScreen: View {
                     .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
                     .id("header")
                 ForEach(reader.messages, id: \.messageID) { message in
-                    MessageCard(message: message, reader: reader, inThread: isThread, isLive: live.contains(message.messageID), isFocused: isThread && reader.focusedID == message.messageID, preview: $preview)
+                    MessageCard(message: message, reader: reader, inThread: isThread, isLive: live.contains(message.messageID), isFocused: isThread && reader.focusedID == message.messageID, preview: $preview, edit: { model.editDraft(message) })
                         .id(message.messageID)
                         .onScrollVisibilityChange(threshold: 0.01) { isVisible in
                             if isVisible { visible.insert(message.messageID) } else { visible.remove(message.messageID) }
@@ -98,6 +98,16 @@ struct ConversationScreen: View {
             Spacer()
             Button("Mark as Unread", systemImage: "envelope.badge") { act(.markUnread) }
                 .disabled(current.isUnread)
+            Spacer()
+            Menu {
+                Button("Reply", systemImage: "arrowshape.turn.up.left") { model.compose(.reply) }
+                Button("Reply All", systemImage: "arrowshape.turn.up.left.2") { model.compose(.replyAll) }
+                Button("Forward", systemImage: "arrowshape.turn.up.right") { model.compose(.forward) }
+            } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+            }
+            .disabled(reader.messages.isEmpty)
+            .accessibilityIdentifier("conversationReply")
         }
     }
 
@@ -170,6 +180,7 @@ private struct MessageCard: View {
     let isLive: Bool
     let isFocused: Bool
     @Binding var preview: URL?
+    let edit: () -> Void
     @State private var showsDetails = false
     static let estimatedHeight = 120.0
     static let edge: CGFloat = 8
@@ -183,6 +194,19 @@ private struct MessageCard: View {
             theme.color(.divider)
                 .frame(height: 1)
                 .padding(.top, 10)
+            if message.has("DRAFT") {
+                HStack {
+                    Text("This message is a draft.")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(theme.color(.secondaryText))
+                    Spacer(minLength: 0)
+                    Button("Edit", systemImage: "square.and.pencil", action: edit)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("editDraft")
+                }
+                .padding(.top, 12)
+            }
             let body = reader.bodies[message.messageID]
             if body?.loaded?.rendered.blockedRemoteContent == true {
                 RemoteImagesBar(reader: reader, message: message)

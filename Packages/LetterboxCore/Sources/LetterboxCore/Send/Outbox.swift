@@ -186,6 +186,27 @@ public actor Outbox {
         running = nil
     }
 
+    /// For an app about to be suspended: sends what's due, waits out undo windows and retries, and returns once nothing is left to go, the deadline passes or the task is cancelled.
+    public func finishPending(until deadline: Date, sleep: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) async {
+        while !Task.isCancelled {
+            await drain()
+            guard let next = nextDue(), next <= deadline else { return }
+            do {
+                try await sleep(max(next.timeIntervalSince(now()), 1))
+            } catch {
+                return
+            }
+        }
+    }
+
+    /// When the next message still to go is due; nil when only failed or password-blocked ones remain.
+    private func nextDue() -> Date? {
+        ((try? items()) ?? [])
+            .filter { ($0.state == .queued || $0.state == .sent || $0.state == .sending || $0.state == .copied) && !$0.waitingForPassword }
+            .map(\.notBefore)
+            .min()
+    }
+
     private enum Outcome { case done, retryLater(Date), stop }
 
     private func drainOnce() async {
