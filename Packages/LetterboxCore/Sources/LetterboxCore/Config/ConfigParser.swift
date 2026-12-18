@@ -96,7 +96,22 @@ public enum ConfigParser {
                 labels.append(AppConfig.LabelReference(accountID: parts[0], name: parts[1]))
             }
             guard !labels.isEmpty else { throw folder.error(nil, "sidebar.folders \"\(name)\" needs labels, such as labels = [\"personal:Receipts\"]") }
-            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels))
+            var lens: LensKind?
+            if let value = try folder.string("lens") {
+                guard let kind = LensKind(rawValue: value.lowercased()) else {
+                    throw folder.error("lens", "lens = \"\(value)\" in sidebar.folders \"\(name)\" isn't a lens Letterbox knows; use \(LensKind.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: " or "))")
+                }
+                lens = kind
+            }
+            var autoArchive: [LensState] = []
+            for value in try folder.strings("auto_archive") ?? [] {
+                guard let lens else { throw folder.error("auto_archive", "sidebar.folders \"\(name)\" sets auto_archive without a lens, such as lens = \"pull-requests\"") }
+                guard let state = lens.autoArchiveStates[value.lowercased()] else {
+                    throw folder.error("auto_archive", "\"\(value)\" in auto_archive for sidebar.folders \"\(name)\" should be one of \(lens.autoArchiveStates.keys.sorted().joined(separator: ", "))")
+                }
+                if !autoArchive.contains(state) { autoArchive.append(state) }
+            }
+            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels, lens: lens, autoArchive: autoArchive))
         }
 
         var favourites: [AppConfig.Favourite] = []

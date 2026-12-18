@@ -25,14 +25,16 @@ struct ConversationView: View {
     nonisolated static let space = "conversation"
 
     var body: some View {
-        switch reader.presentation {
-        case .mailStack: stack
-        }
+        stack
     }
 
     private var stack: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: isThread ? 10 : 16) {
+                if let item = reader.presentation.lensItem {
+                    LensCard(item: item, model: model)
+                        .padding(.top, 18)
+                }
                 Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(theme.color(.secondaryText))
@@ -453,6 +455,85 @@ private struct ListBar: View {
         Task {
             problem = await model?.unsubscribe(from: message)
             working = false
+        }
+    }
+}
+
+/// A lens item's state above its emails: pill, repo and number, title, a timeline from the emails, and its actions.
+private struct LensCard: View {
+    @Environment(\.theme) private var theme
+    let item: LensItem
+    let model: AppModel?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                LensPill(item: item)
+                Text("\(item.repo) #\(item.number)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            Text(item.title)
+                .font(.system(size: 15, weight: .semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(item.events.reversed(), id: \.messageID) { entry in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Circle()
+                            .fill(entry.isUnread ? theme.color(.accent) : theme.color(.divider))
+                            .frame(width: 6, height: 6)
+                        Text(entry.line)
+                            .font(.system(size: 12, weight: entry.isUnread ? .semibold : .regular))
+                        Spacer(minLength: 8)
+                        Text(entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
+                            .font(.system(size: 11))
+                            .foregroundStyle(theme.color(.secondaryText))
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                if let url = item.url {
+                    BannerButton(title: "Open in \(item.provider.name)", systemImage: "arrow.up.right.square") {
+                        NSWorkspace.shared.open(url)
+                    }
+                    .help(url.absoluteString)
+                }
+                BannerButton(title: "Archive All", systemImage: "archivebox") {
+                    model?.archive(item)
+                }
+                .help("Archive all \(item.emailCount) emails about this pull request")
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.color(.searchField).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(item.stateTitle) pull request \(item.title)")
+    }
+}
+
+/// The item's state as a small coloured capsule.
+struct LensPill: View {
+    let item: LensItem
+
+    var body: some View {
+        Text(item.stateTitle)
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .foregroundStyle(.white)
+            .background(Self.colour(item.state), in: Capsule())
+    }
+
+    static func colour(_ state: LensState) -> Color {
+        switch state {
+        case .open: Color(red: 0.12, green: 0.53, blue: 0.24)
+        case .merged: Color(red: 0.51, green: 0.31, blue: 0.84)
+        case .declined: Color(red: 0.75, green: 0.22, blue: 0.2)
         }
     }
 }

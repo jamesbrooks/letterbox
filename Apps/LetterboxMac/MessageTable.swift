@@ -532,7 +532,23 @@ final class MessageCellView: NSTableCellView {
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
         setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet, conversation.code.map { "Code \(CodeDetector.display($0))" }].compactMap { $0 }.joined(separator: ", "))
+        if let item = conversation.lens { showLens(item, conversation: conversation, isSelected: isSelected) }
         needsLayout = true
+    }
+
+    /// A lens item's row: title, `repo · N emails` with a state pill, and the latest event as the snippet.
+    private func showLens(_ item: LensItem, conversation: Conversation, isSelected: Bool) {
+        sender.stringValue = item.title
+        subject.stringValue = item.detailLine
+        snippet.stringValue = item.latest.line
+        count.stringValue = ""
+        copyValue = nil
+        chip.isHidden = false
+        chip.stringValue = item.stateTitle
+        chip.textColor = .white
+        chip.toolTip = nil
+        chip.layer?.backgroundColor = NSColor(LensPill.colour(item.state)).withAlphaComponent(isSelected ? 0.9 : 1).cgColor
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.title, item.stateTitle, item.detailLine, item.latest.line].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// Copies the row's code when the click lands on its chip.

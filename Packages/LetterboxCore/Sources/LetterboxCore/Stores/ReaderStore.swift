@@ -30,6 +30,8 @@ public final class ReaderStore {
     public private(set) var heights: [String: Double] = [:]
     /// Lists left in this session, by list key; kept across threads so later mail from them says so at once.
     public private(set) var unsubscribedNow: [String: UnsubscribeRecord] = [:]
+    /// Set while a folder has a lens, so a thread opened from search or another mailbox shows its lens item.
+    @ObservationIgnored public var lensIdentity: LensIdentity?
 
     @ObservationIgnored private let loader: BodyLoader?
     @ObservationIgnored private var threadTask: Task<Void, Never>?
@@ -99,12 +101,27 @@ public final class ReaderStore {
         logIfReady()
         guard let loader else { return }
         isLoading = true
+        let me = lensIdentity
         threadTask = Task { [weak self] in
-            let thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
+            var thread: [CachedMessage]
+            var presentation = ConversationPresentation.choose(for: conversation, messages: [])
+            if let item = conversation.lens {
+                thread = (try? await loader.threads(of: item)) ?? []
+            } else {
+                thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
+                if let me, let key = thread.last(where: { $0.lensKey != nil })?.lensKey {
+                    let emails = (try? await loader.lensMessages(key)) ?? []
+                    if let item = LensItem.build(from: emails, me: me).first {
+                        presentation = .lens(item)
+                        let shown = Set(thread.map(\.id))
+                        thread += emails.filter { !shown.contains($0.id) }
+                    }
+                }
+            }
             guard let self, !Task.isCancelled, self.conversation?.id == conversation.id else { return }
             let visible = ConversationLayout.visible(thread.filter { !$0.has("TRASH") || conversation.message.has("TRASH") }, opened: conversation.message)
             self.set(visible)
-            self.presentation = ConversationPresentation.choose(for: conversation, messages: visible)
+            self.presentation = presentation
             let target = ConversationLayout.initialTarget(visible, opened: conversation.message, firstUnreadID: conversation.firstUnreadMessageID)
             self.focusedID = target?.messageID
             self.isLoading = false
@@ -121,7 +138,12 @@ public final class ReaderStore {
         guard let conversation, let loader else { return }
         threadTask?.cancel()
         threadTask = Task { [weak self] in
-            let thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
+            let thread: [CachedMessage]
+            if let item = conversation.lens {
+                thread = (try? await loader.threads(of: item)) ?? []
+            } else {
+                thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
+            }
             guard let self, !Task.isCancelled, self.conversation?.id == conversation.id else { return }
             self.set(ConversationLayout.visible(thread.filter { !$0.has("TRASH") }, opened: conversation.message))
         }

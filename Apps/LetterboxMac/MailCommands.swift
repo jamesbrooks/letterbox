@@ -44,6 +44,11 @@ extension AppModel {
         }
     }
 
+    /// The reader card's Archive All: every email of a lens item, undoable like any archive.
+    func archive(_ item: LensItem) {
+        register(Task { await self.mail.archive(item) }, name: "Archive")
+    }
+
     /// Archives the cached Inbox conversations from a list, undoable like any archive.
     func archiveList(_ listKey: String) {
         register(Task { await self.mail.archiveList(listKey) }, name: "Archive")

@@ -64,6 +64,8 @@ archive = "ctrl+cmd+a"
 # name = "Pull Requests"
 # icon = "folder"                                     # any SF Symbol
 # labels = ["personal:Pull Requests", "work:PRs"]     # account id, a colon, then the Gmail label
+# lens = "pull-requests"                              # optional: one row per pull request, grouped by who it waits on
+# auto_archive = ["merged", "declined"]               # optional, needs lens: archive an item's emails when it gets there
 
 [macos]
 # any top-level key can be overridden per platform, e.g.

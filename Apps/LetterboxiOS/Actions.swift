@@ -47,7 +47,7 @@ extension AppModel {
 
     private static func toastText(_ action: MailAction, count: Int) -> String {
         let done = switch action {
-        case .archive: "Archived"
+        case .archive, .archiveOut: "Archived"
         case .delete, .deleteMessage: "Moved to Bin"
         case .markRead: "Marked as read"
         case .markUnread: "Marked as unread"

@@ -37,6 +37,7 @@ struct MainWindow: View {
         .background(WindowConfigurator(model: model))
         .preferredColorScheme(theme.colorScheme)
         .onChange(of: model?.mail.listSelection.focus) { _, _ in
+            model?.reader.lensIdentity = model?.mail.lensIdentity
             model?.reader.show(model?.mail.focusedConversation)
         }
         .overlay(alignment: .bottom) {

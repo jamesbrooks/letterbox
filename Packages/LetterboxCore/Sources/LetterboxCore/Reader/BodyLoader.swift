@@ -85,6 +85,18 @@ public struct BodyLoader: Sendable {
         return cached
     }
 
+    /// Every thread of a lens item, read or fetched like `thread`.
+    @concurrent public func threads(of item: LensItem) async throws -> [CachedMessage] {
+        var all: [CachedMessage] = []
+        for thread in item.threads { all += try await self.thread(accountID: thread.accountID, threadID: thread.threadID) }
+        return all
+    }
+
+    /// The cached emails of a lens item, across threads.
+    @concurrent public func lensMessages(_ key: String) async throws -> [CachedMessage] {
+        try cache.messages(lensKey: key)
+    }
+
     @concurrent public func load(_ message: CachedMessage, palette: ReaderPalette) async throws -> LoadedBody {
         let body = try await cachedOrFetched(message)
         let allowed = try loadsRemoteImages() || cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))

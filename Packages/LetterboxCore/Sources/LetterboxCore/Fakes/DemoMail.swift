@@ -14,7 +14,7 @@ public enum DemoMail {
         for (index, account) in accounts.enumerated() {
             let labels = FakeGmailServer.defaultLabels + (index == 0
                 ? [GmailLabel(id: "Label_1", name: "Receipts"), GmailLabel(id: "Label_2", name: "Family"), GmailLabel(id: "Label_3", name: "Travel")]
-                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")])
+                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests")]
             server.addAccount(account.gmail, labels: labels)
             try tokens.setRefreshToken(server.issueRefreshToken(for: account.gmail), for: account.id)
             let me = account.identities.first?.address ?? account.gmail
@@ -39,6 +39,62 @@ public enum DemoMail {
             simulateNewMail: { arrivals.deliver() },
             webTransport: AcceptingTransport()
         )
+    }
+
+    static let pullRequestsLabel = "Label_9"
+
+    /// Adds a Pull Requests lens folder over both demo accounts when the config has no lens folder, so `--demo` shows the lens.
+    @MainActor public static func withLensFolder(_ config: AppConfig) -> AppConfig {
+        guard !config.sidebar.folders.contains(where: { $0.lens != nil }) else { return config }
+        var config = config
+        let ids = config.accounts.isEmpty ? ["personal", "work"] : config.accounts.map(\.id)
+        let folder = AppConfig.Folder(name: "Pull Requests", icon: "arrow.triangle.pull", labels: ids.map { AppConfig.LabelReference(accountID: $0, name: "Pull Requests") }, lens: .pullRequests)
+        config.sidebar.favourites.removeAll { if case .folder(let old) = $0 { old.name.lowercased() == folder.name.lowercased() } else { false } }
+        config.sidebar.favourites.insert(.folder(folder), at: min(1, config.sidebar.favourites.count))
+        return config
+    }
+
+    /// Made-up Bitbucket mail for the work account and GitHub mail for the personal one, for the Pull Requests lens.
+    static func pullRequestMail(index: Int, add: (_ id: String, _ thread: String?, _ labels: [String], _ from: String, _ subject: String, _ minutesAgo: Double, _ text: String) -> Void) {
+        let day = 1440.0
+        let folder = [pullRequestsLabel]
+        let unread = [pullRequestsLabel, "UNREAD"]
+        if index == 1 {
+            let bitbucket = "pullrequests-reply@bitbucket.org"
+            let repo = "harbourline/booking-api"
+            func pr(_ number: Int, _ title: String, _ events: [(String, String, Double, Bool)]) {
+                for (offset, event) in events.enumerated() {
+                    let subject = "\(offset == 0 ? "" : "Re: ")[Bitbucket] Pull request #\(number): \(title) (\(repo))"
+                    add("bb\(number)-\(offset)", "bb\(number)", event.3 ? unread : folder, "\(event.0) <\(bitbucket)>", subject, event.2,
+                        "\(event.0) \(event.1) pull request #\(number): \(title)\n\nView pull request: https://bitbucket.org/\(repo)/pull-requests/\(number)")
+                }
+            }
+            pr(482, "Keep the basket when a session expires", [("Mia Torres", "added you as a reviewer on", 2 * day, false), ("Tom Reid", "commented on", day, false), ("Mia Torres", "updated", 300, true)])
+            pr(479, "Retry card payments once on a timeout", [("James Brooks", "updated", 3 * day, false), ("Priya Shah", "approved", 2 * day, false), ("Priya Shah", "requested changes on", 120, true)])
+            pr(475, "Log slow queries over 500 ms", [("Ravi Kim", "added you as a reviewer on", 4 * day, false), ("James Brooks", "approved", 3 * day, false), ("Ravi Kim", "commented on", day, true)])
+            pr(470, "Upgrade the web framework to 8.1", [("Jan Ito", "added you as a reviewer on", 5 * day, false), ("James Brooks", "approved", 4 * day, false), ("Jan Ito", "merged", 2 * day, false)])
+            pr(466, "Remove the old export endpoint", [("Pat Ng", "added you as a reviewer on", 14 * day, false), ("Pat Ng", "declined", 12 * day, false)])
+            add("bb-pipeline", nil, unread, "Bitbucket <\(bitbucket)>", "[Bitbucket] Pipeline for main failed on 4f2c9a1 (\(repo))", 90, "\(repo) Failed 3 min 12 sec main pipelines committed 4f2c9a1 View this pipeline")
+        } else {
+            let github = "notifications@github.com"
+            let repo = "pippin-labs/garden-planner"
+            func pr(_ number: Int, _ title: String, _ events: [(String, String, Double, Bool)]) {
+                for (offset, event) in events.enumerated() {
+                    let subject = "\(offset == 0 ? "" : "Re: ")[\(repo)] \(title) (PR #\(number))"
+                    add("gh\(number)-\(offset)", "gh\(number)", event.3 ? unread : folder, "\(event.0) <\(github)>", subject, event.2, event.1)
+                }
+            }
+            pr(31, "Add frost dates for the southern hemisphere", [
+                ("Alex Morgan", "Adds frost dates for 40 southern towns and uses them for the sowing calendar.", day, false),
+                ("Alex Morgan", "@alexmorgan requested your review on: \(repo)#31 Add frost dates for the southern hemisphere.", day - 5, false),
+                ("Sam Lee", "Sam Lee left a comment (\(repo)#31) The coastal towns look a week early to me.", 200, true),
+            ])
+            pr(28, "Export plans as PDF", [
+                ("Sam Lee", "@samlee approved this pull request. You are receiving this email because you authored the thread.", 2 * day, false),
+                ("James Brooks", "Merged #28 into main. You are receiving this email because you authored the thread.", 2 * day - 30, false),
+            ])
+            add("gh-run", nil, folder, "James Brooks <\(github)>", "[\(repo)] Run failed: CI - main (9b1e3d7)", 3 * day, "[\(repo)] CI workflow run CI: All jobs have failed View workflow run")
+        }
     }
 
     /// Answers every one-click unsubscribe with 200, so demo mode never reaches the network.
@@ -194,6 +250,10 @@ public enum DemoMail {
                     html: "<div class=\"WordSection1\">\(body)\(quoted)</div>")
                 bodies.append(body)
             }
+        }
+
+        pullRequestMail(index: index) { id, thread, labels, from, subject, minutesAgo, text in
+            add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
         }
 
         let senders = index == 0

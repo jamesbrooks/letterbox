@@ -4,6 +4,8 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
     case today, yesterday, previous7Days, previous30Days, older
     /// Search results Gmail found beyond the cache; not a day group, but listed after them under its own header.
     case gmailResults
+    /// A lens folder's groups, in place of days.
+    case needsYou, waitingOnOthers, doneThisWeek, doneEarlier, otherMail
 
     public var title: String {
         switch self {
@@ -13,6 +15,11 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         case .previous30Days: "Previous 30 Days"
         case .older: "Older"
         case .gmailResults: "Older results"
+        case .needsYou: "Needs You"
+        case .waitingOnOthers: "Waiting on Others"
+        case .doneThisWeek: "Done This Week"
+        case .doneEarlier: "Done Earlier"
+        case .otherMail: "Other Mail"
         }
     }
 
@@ -50,6 +57,8 @@ public struct DayGrouping: Sendable {
         return DayGroup.allCases.compactMap { group in grouped[group].map { (group, $0) } }
     }
 
+    public static let lensGroups: [DayGroup] = [.needsYou, .waitingOnOthers, .doneThisWeek, .doneEarlier, .otherMail]
+
     public func timeLabel(for date: Date) -> String {
         timeLabeler()(date)
     }
@@ -64,7 +73,7 @@ public struct DayGrouping: Sendable {
             case .today: time.string(from: date)
             case .yesterday: "Yesterday"
             case .previous7Days: weekday.string(from: date)
-            case .previous30Days, .older, .gmailResults: short.string(from: date)
+            default: short.string(from: date)
             }
         }
     }

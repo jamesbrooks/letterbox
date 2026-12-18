@@ -24,6 +24,9 @@ struct LetterboxMacApp: App {
                 .environment(\.theme, configStore.theme)
                 .task {
                     guard model == nil else { return }
+                    #if DEBUG
+                    if CommandLine.arguments.contains("--demo") { configStore.adjust = DemoMail.withLensFolder }
+                    #endif
                     configStore.start()
                     let model = AppModel.make(config: configStore.config)
                     model.reader.palette = configStore.theme.readerPalette

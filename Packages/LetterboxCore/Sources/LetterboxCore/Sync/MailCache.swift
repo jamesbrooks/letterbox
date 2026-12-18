@@ -26,6 +26,9 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var code: String?
     /// The one sign-in link found in the body.
     public var signInLink: String?
+    /// The lens item this message is about, such as `bitbucket:team/repo#482`.
+    public var lensKey: String?
+    public var lensEvent: LensEvent?
 
     public var id: String { "\(accountID)/\(messageID)" }
     /// Mail with a code or sign-in link, which nothing should archive automatically.
@@ -60,6 +63,8 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         if !labelIDs.contains("SENT") && !labelIDs.contains("DRAFT") {
             code = CodeDetector.code(in: subject) ?? CodeDetector.code(in: snippet)
         }
+        lensEvent = Lenses.event(for: self)
+        lensKey = lensEvent?.key
     }
 
     /// Decoded by hand, since the whole cache is re-read on every change and Codable decoding is slow.
@@ -83,6 +88,8 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         listID = row["listID"]
         code = row["code"]
         signInLink = row["signInLink"]
+        lensKey = row["lensKey"]
+        lensEvent = lensKey == nil ? nil : try Self.json(row["lensEvent"])
     }
 
     private static let decoder = JSONDecoder()
@@ -333,6 +340,9 @@ public final class MailCache: Sendable {
                 try db.execute(sql: "UPDATE message SET code = ? WHERE rowid = ?", arguments: [code, row["rowid"] as Int64])
             }
         }
+        migrator.registerMigration("v12-lenses") { db in
+            try createLenses(db)
+        }
         return migrator
     }
 
@@ -452,8 +462,10 @@ public final class MailCache: Sendable {
 
     public func replaceThreads(_ threads: [GmailThread], for accountID: String) throws {
         try writer.write { db in
-            for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+            var keys = Set<String>()
+            for thread in threads { keys.formUnion(try Self.replaceThread(thread, accountID: accountID, db: db)) }
             try Self.overlayPending(db, accountID: accountID)
+            try Self.refreshLensItems(db, keys: keys)
         }
     }
 
@@ -461,10 +473,12 @@ public final class MailCache: Sendable {
     public func replaceThreads(byAccount: [String: [GmailThread]]) throws {
         guard byAccount.values.contains(where: { !$0.isEmpty }) else { return }
         try writer.write { db in
+            var keys = Set<String>()
             for (accountID, threads) in byAccount where !threads.isEmpty {
-                for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+                for thread in threads { keys.formUnion(try Self.replaceThread(thread, accountID: accountID, db: db)) }
                 try Self.overlayPending(db, accountID: accountID)
             }
+            try Self.refreshLensItems(db, keys: keys)
         }
     }
 
@@ -489,8 +503,10 @@ public final class MailCache: Sendable {
             }
             guard !messageIDs.isEmpty || !threads.isEmpty else { return }
             try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).deleteAll(db)
-            for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
+            var keys = Set<String>()
+            for thread in threads { keys.formUnion(try Self.replaceThread(thread, accountID: accountID, db: db)) }
             try Self.overlayPending(db, accountID: accountID)
+            try Self.refreshLensItems(db, keys: keys)
         }
     }
 
@@ -501,7 +517,8 @@ public final class MailCache: Sendable {
         }
     }
 
-    private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws {
+    /// Returns the lens items the thread's messages belong to.
+    private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws -> Set<String> {
         let messages = thread.messages ?? []
         let ids = messages.map(\.id)
         try CachedMessage
@@ -509,10 +526,11 @@ public final class MailCache: Sendable {
             .deleteAll(db)
         if messages.isEmpty {
             try ThreadRecord.deleteOne(db, key: ["accountID": accountID, "threadID": thread.id])
-            return
+            return []
         }
         let found = try Row.fetchAll(db, sql: "SELECT messageID, code, signInLink FROM message WHERE accountID = ? AND threadID = ? AND (code IS NOT NULL OR signInLink IS NOT NULL)", arguments: [accountID, thread.id])
         let earlier = Dictionary(found.map { ($0["messageID"] as String, (code: $0["code"] as String?, link: $0["signInLink"] as String?)) }, uniquingKeysWith: { a, _ in a })
+        var keys = Set<String>()
         for message in messages {
             var cached = CachedMessage(accountID: accountID, message: message)
             if let kept = earlier[message.id] {
@@ -520,8 +538,10 @@ public final class MailCache: Sendable {
                 cached.signInLink = cached.signInLink ?? kept.link
             }
             try cached.save(db)
+            if let key = cached.lensKey { keys.insert(key) }
         }
         try db.execute(sql: "INSERT INTO thread(accountID, threadID, historyID) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET historyID = excluded.historyID", arguments: [accountID, thread.id, thread.historyId])
+        return keys
     }
 
     public func deleteMessage(_ messageID: String, for accountID: String) throws {

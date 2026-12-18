@@ -80,6 +80,10 @@ public struct AppConfig: Equatable, Sendable {
     /// The sidebar's top group: the unified mailboxes and `[[sidebar.folders]]`, in the order `[sidebar] favourites` gives.
     public struct Sidebar: Equatable, Sendable {
         public var favourites: [Favourite] = Mailbox.allCases.map { .mailbox($0) }
+
+        public var folders: [Folder] {
+            favourites.compactMap { if case .folder(let folder) = $0 { folder } else { nil } }
+        }
     }
 
     public enum Favourite: Hashable, Sendable {
@@ -92,6 +96,10 @@ public struct AppConfig: Equatable, Sendable {
         public var name: String
         public var icon = "folder"
         public var labels: [LabelReference]
+        /// The kind of notification mail the folder holds, which groups its emails into items.
+        public var lens: LensKind?
+        /// Item states that archive the item's emails when reached.
+        public var autoArchive: [LensState] = []
     }
 
     /// A label named in the config as `account:Label name`.
