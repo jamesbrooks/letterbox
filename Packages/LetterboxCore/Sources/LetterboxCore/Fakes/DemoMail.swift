@@ -14,7 +14,7 @@ public enum DemoMail {
         for (index, account) in accounts.enumerated() {
             let labels = FakeGmailServer.defaultLabels + (index == 0
                 ? [GmailLabel(id: "Label_1", name: "Receipts"), GmailLabel(id: "Label_2", name: "Family"), GmailLabel(id: "Label_3", name: "Travel")]
-                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests"), GmailLabel(id: jiraLabel, name: "Jira"), GmailLabel(id: ordersLabel, name: "Orders")]
+                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests"), GmailLabel(id: ticketsLabel, name: "Tickets"), GmailLabel(id: ordersLabel, name: "Orders")]
             server.addAccount(account.gmail, labels: labels)
             try tokens.setRefreshToken(server.issueRefreshToken(for: account.gmail), for: account.id)
             let me = account.identities.first?.address ?? account.gmail
@@ -42,16 +42,16 @@ public enum DemoMail {
     }
 
     static let pullRequestsLabel = "Label_9"
-    static let jiraLabel = "Label_10"
+    static let ticketsLabel = "Label_10"
     static let ordersLabel = "Label_11"
 
-    /// Adds Pull Requests and Jira lens folders over both demo accounts when the config has none, so `--demo` shows the lenses.
+    /// Adds Orders, Tasks and Pull Requests lens folders over both demo accounts when the config has none, so `--demo` shows the lenses.
     @MainActor public static func withLensFolder(_ config: AppConfig) -> AppConfig {
         var config = config
         let ids = config.accounts.isEmpty ? ["personal", "work"] : config.accounts.map(\.id)
-        for (lens, name, icon) in [(LensKind.orders, "Orders", "shippingbox"), (.jira, "Jira", "checklist"), (.pullRequests, "Pull Requests", "arrow.triangle.pull")] {
+        for (lens, name, label, icon) in [(LensKind.orders, "Orders", "Orders", "shippingbox"), (.tasks, "Tasks", "Tickets", "checklist"), (.pullRequests, "Pull Requests", "Pull Requests", "arrow.triangle.pull")] {
             guard !config.sidebar.folders.contains(where: { $0.lens == lens }) else { continue }
-            let folder = AppConfig.Folder(name: name, icon: icon, labels: ids.map { AppConfig.LabelReference(accountID: $0, name: name) }, lens: lens)
+            let folder = AppConfig.Folder(name: name, icon: icon, labels: ids.map { AppConfig.LabelReference(accountID: $0, name: label) }, lens: lens)
             config.sidebar.favourites.removeAll { if case .folder(let old) = $0 { old.name.lowercased() == folder.name.lowercased() } else { false } }
             config.sidebar.favourites.insert(.folder(folder), at: min(1, config.sidebar.favourites.count))
         }
@@ -107,14 +107,14 @@ public enum DemoMail {
         }
     }
 
-    /// Made-up Jira mail from two invented sites for the work account's Jira label.
+    /// Made-up Jira mail from two invented sites for the work account's Tickets label.
     static func jiraMail(index: Int, add: (_ id: String, _ thread: String?, _ labels: [String], _ from: String, _ subject: String, _ minutesAgo: Double, _ text: String) -> Void) {
         guard index == 1 else { return }
         let day = 1440.0
         func issue(_ site: String, _ project: String, _ key: String, _ title: String, _ events: [(String, String, Double, Bool)]) {
             for (offset, event) in events.enumerated() {
                 let text = "\(event.0) \(event.1.hasPrefix(":") ? "1 made an update" : event.1) \(project) / \(key) \(title) \(event.0) 09:00 AM Local Time\(event.1.hasPrefix(":") ? " " + event.1.dropFirst(2) + " View work item" : "")"
-                add("jira-\(key)-\(offset)", "jira-\(key)", event.3 ? [jiraLabel, "UNREAD"] : [jiraLabel], "\(event.0) (Jira) <jira@\(site)>", "[JIRA] (\(key)) \(title)", event.2, text)
+                add("jira-\(key)-\(offset)", "jira-\(key)", event.3 ? [ticketsLabel, "UNREAD"] : [ticketsLabel], "\(event.0) (Jira) <jira@\(site)>", "[JIRA] (\(key)) \(title)", event.2, text)
             }
         }
         let harbour = "harbourline-example.atlassian.net"
@@ -133,6 +133,36 @@ public enum DemoMail {
             ("Sam Lee", ": Assignee : Unassigned Sam Lee", 2 * day, false),
             ("Sam Lee", ": Status : Backlog In Progress", 300, true),
         ])
+    }
+
+    /// Made-up Asana mail for the work account's Tickets label: an assigned task with a due date, a mention, a completed task and two digests.
+    static func asanaMail(index: Int, now: Date = .now, add: (_ id: String, _ thread: String?, _ labels: [String], _ from: String, _ subject: String, _ minutesAgo: Double, _ text: String) -> Void) {
+        guard index == 1 else { return }
+        let day = 1440.0
+        let sender = "no-reply@asana.com"
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MMM d"
+        let due = formatter.string(from: now.addingTimeInterval(3 * 86400))
+        func link(_ task: Int) -> String { "https://app.asana.com/1/1000001/project/2000001/task/\(task)" }
+        func mail(_ id: String, _ who: String, _ subject: String, _ minutesAgo: Double, _ unread: Bool, _ lines: [String], task: (Int, String)?) {
+            let footer = task.map { "\n\nTask: \($0.1): \(link($0.0))" } ?? ""
+            add("asana-\(id)", "asana-\(id)", unread ? [ticketsLabel, "UNREAD"] : [ticketsLabel], "\(who) <\(sender)>", subject, minutesAgo, lines.joined(separator: "\n\n") + footer)
+        }
+        mail("a1", "Robin Ash via Asana", "📥 Robin Ash assigned you a task: Write the winter menu copy [Seaside Café Website]", 2 * day, false,
+             ["Robin Ash assigned a task to you", "Assigned to James Brooks Due date \(due) Project Seaside Café Website"], task: (3000101, "Write the winter menu copy"))
+        mail("a2", "Robin Ash via Asana", "💬 New comment added on a task assigned to you: Write the winter menu copy", 300, true,
+             ["Robin Ash added a comment", "The soup list changes on Monday, so leave room for two more."], task: (3000101, "Write the winter menu copy"))
+        mail("a3", "Kai Moreno via Asana", "👋 Kai Moreno mentioned you: Pick photos for the booking page [Seaside Café Website]", day, true,
+             ["Kai Moreno added a comment", "@James Brooks which of these three works best for the header?"], task: (3000102, "Pick photos for the booking page"))
+        mail("a4", "Kai Moreno via Asana", "💬 New comment on: Move the contact form to the new…", 3 * day, false,
+             ["Kai Moreno added a comment", "Spam is down since the switch."], task: (3000103, "Move the contact form to the new spam check"))
+        mail("a5", "Kai Moreno via Asana", "New activity: Move the contact form to the new spam check [Seaside Café Website]", 2 * day, false,
+             ["Kai Moreno completed this task."], task: (3000103, "Move the contact form to the new spam check"))
+        mail("d1", "Asana", "Thursday - tasks due soon: 1, tasks assigned: 3 - Seaside Studio", day + 60, false,
+             ["Hi James, here's your daily update of Asana tasks: Write the winter menu copy"], task: nil)
+        mail("d2", "Asana", "👉 You have unread notifications", 120, true,
+             ["Check out the latest from your team. Your unread notifications Get caught up"], task: nil)
     }
 
     /// Answers every one-click unsubscribe with 200, so demo mode never reaches the network.
@@ -294,6 +324,9 @@ public enum DemoMail {
             add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
         }
         jiraMail(index: index) { id, thread, labels, from, subject, minutesAgo, text in
+            add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
+        }
+        asanaMail(index: index, now: now) { id, thread, labels, from, subject, minutesAgo, text in
             add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
         }
         if index == 0 {

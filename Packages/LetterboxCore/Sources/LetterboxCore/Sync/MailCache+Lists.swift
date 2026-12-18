@@ -29,8 +29,9 @@ public struct FullMessageFindings: Sendable, Equatable {
     public var signInLink: String?
     public var invite: Invite?
     public var order: OrderReading?
+    public var task: AsanaReading?
 
-    public init(listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil, listID: String? = nil, code: String? = nil, signInLink: String? = nil, invite: Invite? = nil, order: OrderReading? = nil) {
+    public init(listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil, listID: String? = nil, code: String? = nil, signInLink: String? = nil, invite: Invite? = nil, order: OrderReading? = nil, task: AsanaReading? = nil) {
         self.listUnsubscribe = listUnsubscribe
         self.listUnsubscribePost = listUnsubscribePost
         self.listID = listID
@@ -38,6 +39,7 @@ public struct FullMessageFindings: Sendable, Equatable {
         self.signInLink = signInLink
         self.invite = invite
         self.order = order
+        self.task = task
     }
 }
 
@@ -67,6 +69,16 @@ extension MailCache {
                     }
                 }
                 if let key = message.lensKey { keys.insert(key) }
+            }
+            if let task = findings.task, let event = AsanaReader.enrich(message.lensEvent, with: task) {
+                let oldKey = message.lensKey
+                message.lensEvent = event
+                message.lensKey = try Self.adoptedTaskKey(db, event: event) ?? event.key
+                if let oldKey, oldKey != message.lensKey { keys.insert(oldKey) }
+                if let key = message.lensKey {
+                    keys.insert(key)
+                    keys.formUnion(try Self.moveProvisionalTasks(db, to: key, event: event))
+                }
             }
             if message != before { try message.update(db) }
             if !keys.isEmpty { try Self.refreshLensItems(db, keys: keys) }

@@ -46,13 +46,13 @@ extension MailStore {
         }
     }
 
-    /// Fetches bodies of the last 30 days' order and invite mail that came in before it could be read ahead, a few at a time.
+    /// Fetches bodies of the last 30 days' order, Asana and invite mail that came in before it could be read ahead, a few at a time.
     func readAheadRecent(now: Date = .now) {
         guard let loader = services?.bodyLoader else { return }
         let since = now.addingTimeInterval(-30 * 86400)
         let due = snapshot.messages.filter { message in
             message.date >= since && !readAhead.contains(message.id)
-                && (message.lensEvent?.lens == .orders || Invites.isLikely(subject: message.subject)) && BodyLoader.wantsBody(message)
+                && (message.lensEvent?.lens == .orders || BodyLoader.wantsTaskBody(message) || Invites.isLikely(subject: message.subject)) && BodyLoader.wantsBody(message)
         }.sorted { $0.date > $1.date }.prefix(8)
         guard !due.isEmpty else { return }
         readAhead.formUnion(due.map(\.id))

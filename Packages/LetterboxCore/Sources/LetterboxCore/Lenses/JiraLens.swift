@@ -2,7 +2,7 @@ import Foundation
 
 /// Jira Cloud notification mail, one item per issue and site; email state only.
 public struct JiraLens: Lens {
-    public var kind: LensKind { .jira }
+    public var kind: LensKind { .tasks }
 
     public init() {}
 
@@ -19,15 +19,7 @@ public struct JiraLens: Lens {
     }
 
     public func fold(_ events: [LensEvent]) -> LensFold {
-        var state = LensState.open
-        for event in events {
-            switch event.kind {
-            case .resolved: state = .done
-            case .reopened: state = .open
-            default: if let status = event.toStatus { state = Self.isDone(status) ? .done : .open }
-            }
-        }
-        return LensFold(state: state, title: events.last { !$0.title.isEmpty }?.title ?? "")
+        TaskLens().fold(events)
     }
 
     // MARK: Statuses
@@ -101,7 +93,7 @@ public struct JiraLens: Lens {
         guard let number = issue.split(separator: "-").last.flatMap({ Int($0) }) else { return nil }
         let head = (snippet.range(of: "/ \(issue)", options: .caseInsensitive).map { String(snippet[..<$0.lowerBound]) } ?? snippet).lowercased()
 
-        var event = LensEvent(lens: .jira, kind: .other, provider: .jira, repo: site, number: number, title: title, issue: issue)
+        var event = LensEvent(lens: .tasks, kind: .other, provider: .jira, repo: site, number: number, title: title, issue: issue)
         let status = Self.field("Status", in: snippet)
         let assignee = Self.field("Assignee", in: snippet)
         if let assignee, assignee.complete { event.assignee = Self.newAssignee(assignee.text) }

@@ -103,7 +103,7 @@ struct BuildLensTests {
         #expect(MailStore.lensGroup(rows.items[0], folder: folder) == .builds)
         let builds = AppConfig.Folder(name: "Builds", labels: [], lens: .builds)
         #expect(MailStore.lensGroup(rows.items[0], folder: builds) == .failing)
-        #expect(Conversation.buildLens(from: messages, labels: ["work": ["Label_9"]], records: [:], me: me, lens: .jira, now: now).others.count == 1)
+        #expect(Conversation.buildLens(from: messages, labels: ["work": ["Label_9"]], records: [:], me: me, lens: .tasks, now: now).others.count == 1)
     }
 
     @Test func liveRefreshNeverTargetsBuildsOrIssues() {
@@ -122,7 +122,7 @@ struct JiraLensTests {
         let event = try #require(Lenses.event(subject: "[JIRA] (HB-42) Show fares in the basket",
                                               snippet: "Mia Torres 1 made an update Harbourline / HB-42 Show fares in the basket Mia Torres 04:45 PM Local Time Status : Selected for Development In Progress View work item Tip: Update",
                                               fromAddress: jiraSender, labelIDs: []))
-        #expect(event.lens == .jira)
+        #expect(event.lens == .tasks)
         #expect(event.kind == .statusChanged)
         #expect(event.fromStatus == "Selected for Development")
         #expect(event.toStatus == "In Progress")
@@ -194,12 +194,12 @@ struct JiraLensTests {
             jira("f", "Sam Lee added a new comment. Harbourline / HB-42", actor: "Sam Lee", minutesAgo: 80, now: now),
         ]
         let item = try #require(LensItem.build(from: messages, me: me, now: now).first)
-        #expect(item.lens == .jira)
+        #expect(item.lens == .tasks)
         #expect(item.heading == "HB-42 Show fares in the basket")
         #expect(item.stateTitle == "In Review")
         #expect(item.role == .assignee)
         #expect(item.group == .assignedToYou)
-        #expect(item.detail(now: now) == "Assigned to you · 6 emails")
+        #expect(item.detail(now: now) == "Jira · Assigned to you · 6 emails")
         #expect(item.snippetLine == "In Progress → In Review · Sam Lee commented")
         #expect(item.url?.absoluteString == "https://\(jiraSite)/browse/HB-42")
         #expect(item.timeline.map(\.text) == ["Sam Lee and 2 others commented (3)", "You moved it In Progress → In Review", "Tom Reid assigned it to you", "Tom Reid created it"])
@@ -217,12 +217,12 @@ struct JiraLensTests {
         let messages = [jira("a", "Tom Reid 1 made an update Harbourline / HB-9 x Assignee : Mia Torres Tom Reid View work item", issue: "HB-9", actor: "Tom Reid", now: now)]
         let item = LensItem.build(from: messages, me: me, now: now).first
         #expect(item?.group == .otherOpen)
-        #expect(item?.detail(now: now) == "Assigned to Tom Reid · 1 email")
+        #expect(item?.detail(now: now) == "Jira · Assigned to Tom Reid · 1 email")
         #expect(item?.stateTitle == "Open")
     }
 }
 
-struct BuildAndJiraConfigTests {
+struct BuildAndTaskConfigTests {
     func problem(_ lens: String, _ states: String) -> ConfigError? {
         do {
             _ = try ConfigParser.parse("""
@@ -245,16 +245,16 @@ struct BuildAndJiraConfigTests {
 
     @Test func eachLensTakesItsOwnStates() throws {
         #expect(problem("builds", "\"passing\"") == nil)
-        #expect(problem("jira", "\"Done\"") == nil)
+        #expect(problem("tasks", "\"Done\"") == nil)
         #expect(problem("pull-requests", "\"merged\", \"passing\"") == nil)
-        let wrong = problem("jira", "\"passing\"")
+        let wrong = problem("tasks", "\"passing\"")
         #expect(wrong?.line == 10)
         #expect(wrong?.description.contains("done") == true)
         #expect(problem("builds", "\"merged\"")?.line == 10)
     }
 }
 
-struct BuildAndJiraCacheTests {
+struct BuildAndTaskCacheTests {
     func thread(_ id: String, _ messages: [GmailMessage]) -> GmailThread {
         GmailThread(id: id, historyId: "1", snippet: nil, messages: messages)
     }
@@ -300,7 +300,7 @@ struct BuildAndJiraCacheTests {
 }
 
 @MainActor
-struct BuildAndJiraStoreTests {
+struct BuildAndTaskStoreTests {
     let server = FakeGmailServer()
     let tokens = MemoryTokenStore()
     let services: MailServices
@@ -308,7 +308,7 @@ struct BuildAndJiraStoreTests {
     init() throws {
         let pacing = VirtualClock()
         services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, now: pacing.now, sleep: pacing.sleep)
-        server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "Pull Requests"), GmailLabel(id: "Label_10", name: "Jira")])
+        server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "Pull Requests"), GmailLabel(id: "Label_10", name: "Tickets")])
         try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
     }
 
@@ -347,7 +347,7 @@ struct BuildAndJiraStoreTests {
         #expect(await waitUntil { server.message("f1", in: "work@example.com")?.labelIDs.contains("Label_9") == false })
     }
 
-    @Test func aJiraFolderGroupsByAssignee() async throws {
+    @Test func aTasksFolderGroupsJiraByAssignee() async throws {
         let issues: [(String, String, String)] = [
             ("HB-1", "Tom Reid", "Tom Reid 1 made an update Harbourline / HB-1 x Assignee : Unassigned Robin Ash View work item"),
             ("HB-2", "Tom Reid", "Tom Reid 1 made an update Harbourline / HB-2 x Status : Backlog In Progress View work item"),
@@ -357,7 +357,7 @@ struct BuildAndJiraStoreTests {
             server.add(FakeGmailServer.Message(id: "j\(index)", threadID: "j\(index)", labelIDs: ["Label_10"], from: "\(issue.1) (Jira) <\(jiraSender)>", to: "work@example.com",
                                                subject: "[JIRA] (\(issue.0)) Issue \(index)", date: .now.addingTimeInterval(Double(-index) * 600), text: issue.2), to: "work@example.com")
         }
-        let folder = AppConfig.Folder(name: "Jira", labels: [AppConfig.LabelReference(accountID: "work", name: "Jira")], lens: .jira)
+        let folder = AppConfig.Folder(name: "Tasks", labels: [AppConfig.LabelReference(accountID: "work", name: "Tickets")], lens: .tasks)
         let store = store(folder)
         #expect(await waitUntil { store.accounts.first?.labels.contains { $0.id == "Label_10" } == true })
         store.selection = try #require(folder.selection(in: store.accounts))
@@ -379,7 +379,7 @@ struct DemoLensMailTests {
         let builds = items.filter { $0.lens == .builds }
         #expect(Set(builds.map(\.heading)) == ["harbourline/booking-api · main", "harbourline/booking-api · fix/basket-timeout", "pippin-labs/garden-planner · main", "pippin-labs/garden-planner · frost-dates"])
         #expect(builds.first { $0.branch == "main" && $0.provider == .bitbucket }?.streak?.count == 3)
-        let issues = items.filter { $0.lens == .jira }
+        let issues = items.filter { $0.lens == .tasks }
         #expect(issues.compactMap(\.issue).sorted() == ["HB-12", "HB-9", "PL-4"])
         #expect(issues.first { $0.issue == "HB-12" }?.group == .assignedToYou)
         #expect(issues.first { $0.issue == "HB-9" }?.state == .done)

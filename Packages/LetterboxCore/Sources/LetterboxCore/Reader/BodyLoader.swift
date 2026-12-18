@@ -118,12 +118,19 @@ public struct BodyLoader: Sendable {
         _ = try await cachedOrFetched(message)
     }
 
-    /// Whether a new message's body is worth fetching now: a likely code, an order not yet read from its body, or a likely invite.
+    /// Whether a new message's body is worth fetching now: a likely code, an order or Asana task not yet read from its body, or a likely invite.
     public static func wantsBody(_ message: CachedMessage) -> Bool {
         guard !message.has("SENT"), !message.has("DRAFT") else { return false }
         if !message.hasCode, CodeDetector.isLikely(subject: message.subject) { return true }
         if let event = message.lensEvent, event.lens == .orders, event.order?.fromBody != true { return true }
+        if wantsTaskBody(message) { return true }
         return message.invite == nil && Invites.isLikely(subject: message.subject)
+    }
+
+    /// Asana mail about one task whose body hasn't given the task's id yet.
+    public static func wantsTaskBody(_ message: CachedMessage) -> Bool {
+        guard let event = message.lensEvent, event.provider == .asana, event.kind != .digest else { return false }
+        return event.task?.fromBody != true
     }
 
     /// Fetches and caches a body so codes, order details and invites are found without opening it.
@@ -212,6 +219,9 @@ public struct BodyLoader: Sendable {
         if !message.has("SENT"), !message.has("DRAFT"), message.lensEvent.map({ $0.lens == .orders }) ?? true {
             let reading = OrderReader.read(html: html, text: text, date: message.date)
             if message.lensEvent != nil || reading.structured { findings.order = reading }
+        }
+        if let event = message.lensEvent, event.provider == .asana, event.kind != .digest {
+            findings.task = AsanaReader.read(html: html, text: text)
         }
         guard !message.hasCode, !message.has("SENT"), !message.has("DRAFT"), CodeDetector.isLikely(subject: message.subject) else { return findings }
         findings.code = CodeDetector.code(in: CodeDetector.text(html: html, text: text))

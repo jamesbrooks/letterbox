@@ -50,7 +50,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         public var messageID: String
         public var isUnread: Bool
         public var event: LensEvent?
-        /// For Jira, whether the change named you as the assignee.
+        /// For a task, whether the change named you as the assignee.
         public var assigneeIsMe = false
 
         /// "Mia Torres approved", "CI failed on 9b1e3d7", "Sam Lee moved it In Review → Done".
@@ -65,8 +65,9 @@ public struct LensItem: Sendable, Hashable, Identifiable {
                 case .buildStopped: return "\(run) stopped\(commit)"
                 default: return "\(run) failed\(commit)"
                 }
-            case .jira?:
-                return "\(who) \(jiraVerb)"
+            case .tasks?:
+                if kind == .digest { return event?.title ?? "Digest" }
+                return "\(who) \(taskVerb)"
             case .orders?:
                 return Self.orderLine(kind)
             default:
@@ -80,7 +81,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             return event?.fromStatus.map { "\($0) → \(to)" } ?? to
         }
 
-        private var jiraVerb: String {
+        private var taskVerb: String {
             switch kind {
             case .statusChanged: return statusChange.map { "moved it \($0)" } ?? "changed the status"
             case .assigned:
@@ -89,8 +90,9 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             case .mentioned: return "mentioned you"
             case .commented: return "commented"
             case .created: return "created it"
-            case .resolved: return "resolved it"
+            case .resolved: return event?.provider == .asana ? "completed it" : "resolved it"
             case .reopened: return "reopened it"
+            case .shared: return "shared it with you"
             default: return "updated it"
             }
         }
@@ -124,7 +126,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         }
     }
 
-    /// A line of the card's timeline; runs of Jira comments share one.
+    /// A line of the card's timeline; runs of task comments share one.
     public struct TimelineLine: Sendable, Hashable, Identifiable {
         public var id: String
         public var text: String
@@ -139,13 +141,13 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     }
 
     public enum Role: Sendable, Hashable {
-        case author, reviewer, watching, assignee
+        case author, reviewer, watching, assignee, mentioned
     }
 
     public var key: String
     public var lens: LensKind
     public var provider: LensProvider
-    /// The repo, or for Jira the site's host.
+    /// The repo, for Jira the site's host, for Asana `app.asana.com`.
     public var repo: String
     public var number: Int
     public var title: String
@@ -168,6 +170,10 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var order: OrderInfo?
     /// When an order's delivered email came.
     public var deliveredOn: Date?
+    /// An Asana task's project, id, due date and link across its emails.
+    public var task: TaskInfo?
+
+    public var isDigest: Bool { key == AsanaLens.digestKey }
 
     public var id: String { key }
     public var emailCount: Int { events.count }
@@ -180,19 +186,20 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         switch lens {
         case .pullRequests: title
         case .builds: "\(repo) · \(branch ?? title)"
-        case .jira: [issue, title.isEmpty ? nil : title].compactMap { $0 }.joined(separator: " ")
+        case .tasks:
+            if isDigest { "Asana digests" } else if provider == .asana { title.isEmpty ? "Untitled task" : title } else { [issue, title.isEmpty ? nil : title].compactMap { $0 }.joined(separator: " ") }
         case .orders: order?.merchant ?? repo
         }
     }
 
     public var stateTitle: String {
         switch state {
-        case .open: lens == .jira ? jiraStatus ?? "Open" : "Open"
+        case .open: isDigest ? "Digest" : lens == .tasks ? jiraStatus ?? "Open" : "Open"
         case .merged: "Merged"
         case .declined: provider == .github ? "Closed" : "Declined"
         case .failing: "Failed"
         case .passing: "Passed"
-        case .done: jiraStatus ?? "Done"
+        case .done: provider == .asana ? "Completed" : jiraStatus ?? "Done"
         case .ordered: "Ordered"
         case .shipped: "Shipped"
         case .outForDelivery: "Out for delivery"
@@ -207,7 +214,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         return status
     }
 
-    /// `repo · 3 emails`, the build streak, or the Jira assignee.
+    /// `repo · 3 emails`, the build streak, or a task's source, project, due date and assignee.
     public var detailLine: String { detail(now: .now) }
 
     public func detail(now: Date) -> String {
@@ -215,9 +222,9 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         switch lens {
         case .builds:
             return streak?.line(now: now) ?? emails
-        case .jira:
-            let who = role == .assignee ? "Assigned to you" : assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" }
-            return [who, emails].compactMap { $0 }.joined(separator: " · ")
+        case .tasks:
+            if isDigest { return emails }
+            return [provider.name, task?.project, dueLine, assigneeLine, emails].compactMap { $0 }.joined(separator: " · ")
         case .orders:
             return order?.summary ?? emails
         case .pullRequests:
@@ -225,6 +232,16 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             guard let summary = live?.summary, !summary.isEmpty else { return base }
             return base + " · " + summary
         }
+    }
+
+    /// "Assigned to you", "Assigned to Mia Torres", "Unassigned".
+    public var assigneeLine: String? {
+        role == .assignee ? "Assigned to you" : assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" }
+    }
+
+    /// "Due Dec 17", when an Asana email gave the date.
+    public var dueLine: String? {
+        task?.due.map { "Due \($0)" }
     }
 
     /// The row's snippet: the latest event, or for Jira the latest status change.
@@ -235,7 +252,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         if lens == .orders {
             return [arrivalLine(now: now, calendar: calendar, locale: locale), latest.line].compactMap { $0 }.joined(separator: " · ")
         }
-        if lens == .jira, let change = events.last(where: { $0.statusChange != nil }) {
+        if lens == .tasks, let change = events.last(where: { $0.statusChange != nil }) {
             return change.statusChange! + (change.messageID == latest.messageID ? "" : " · " + latest.line)
         }
         return latest.line
@@ -249,7 +266,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         return OrderDates.arrivalLine(arrives, now: now, calendar: calendar, locale: locale)
     }
 
-    /// The card's timeline, newest first; consecutive Jira comments fold into one line.
+    /// The card's timeline, newest first; consecutive task comments fold into one line.
     public var timeline: [TimelineLine] {
         var lines: [TimelineLine] = []
         var run: [Entry] = []
@@ -266,7 +283,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             run = []
         }
         for entry in events {
-            if lens == .jira, entry.kind == .commented {
+            if lens == .tasks, entry.kind == .commented {
                 run.append(entry)
             } else {
                 flush()
@@ -290,7 +307,8 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var url: URL? {
         switch (lens, provider) {
         case (.orders, _): (order?.orderURL ?? order?.trackingURL).flatMap(URL.init(string:))
-        case (.jira, _): issue.flatMap { URL(string: "https://\(repo)/browse/\($0)") }
+        case (.tasks, .asana): task?.url.flatMap(URL.init(string:))
+        case (.tasks, _): issue.flatMap { URL(string: "https://\(repo)/browse/\($0)") }
         case (.builds, .bitbucket): URL(string: "https://bitbucket.org/\(repo)/pipelines")
         case (.builds, _):
             URL(string: "https://github.com/\(repo)/actions?query=" + ("branch:" + (branch ?? "")).addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
@@ -304,7 +322,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         switch lens {
         case .pullRequests: "pull request"
         case .builds: "branch's builds"
-        case .jira: "issue"
+        case .tasks: provider == .asana ? "task" : "issue"
         case .orders: "order"
         }
     }
@@ -321,10 +339,10 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         let events = sorted.compactMap(\.lensEvent)
         guard let last = events.last, let fold = Lenses.fold(events) else { return nil }
         let entries = sorted.map { message in
-            let actor = last.lens == .jira ? jiraActor(message.fromName) : message.fromName
+            let actor = last.lens == .tasks ? taskActor(message.fromName) : message.fromName
             let event = message.lensEvent
             return Entry(date: message.date, kind: event?.kind ?? .other, actor: actor, isMe: me.isMe(actor), accountID: message.accountID, messageID: message.messageID,
-                         isUnread: message.isUnread, event: event, assigneeIsMe: event.map { $0.lens == .jira && ($0.mine || $0.assignee.map(me.isMe) == true) } ?? false)
+                         isUnread: message.isUnread, event: event, assigneeIsMe: event.map { $0.lens == .tasks && ($0.mine || $0.assignee.map(me.isMe) == true) } ?? false)
         }
         var threads: [Thread] = []
         for message in sorted.reversed() where !threads.contains(where: { $0.accountID == message.accountID && $0.threadID == message.threadID }) {
@@ -341,21 +359,25 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             assignee: assigned.flatMap { $0.assigneeIsMe ? "You" : $0.event?.assignee },
             streak: last.lens == .builds ? BuildStreak(entries.map { ($0.kind, $0.date) }) : nil,
             order: last.lens == .orders ? OrderInfo.merged(events.compactMap(\.order)) : nil,
-            deliveredOn: last.lens == .orders ? entries.last { $0.kind == .delivered }?.date : nil
+            deliveredOn: last.lens == .orders ? entries.last { $0.kind == .delivered }?.date : nil,
+            task: last.provider == .asana ? TaskInfo.merged(events.compactMap(\.task)) : nil
         )
     }
 
-    /// "Mia Torres (Jira)" is Mia Torres.
-    static func jiraActor(_ name: String) -> String {
-        name.hasSuffix(" (Jira)") ? String(name.dropLast(7)) : name
+    /// "Mia Torres (Jira)" and "Mia Torres via Asana" are Mia Torres.
+    static func taskActor(_ name: String) -> String {
+        if name.hasSuffix(" (Jira)") { return String(name.dropLast(7)) }
+        if name.hasSuffix(" via Asana") { return String(name.dropLast(10)) }
+        return name
     }
 
     static func role(lens: LensKind, events: [LensEvent], entries: [Entry]) -> Role {
         switch lens {
         case .builds, .orders: return .watching
-        case .jira:
-            let assigned = entries.last { $0.kind == .assigned || $0.event?.assignee != nil }
-            return assigned?.assigneeIsMe == true ? .assignee : .watching
+        case .tasks:
+            let assigned = entries.last { $0.kind == .assigned || $0.event?.assignee != nil || $0.assigneeIsMe }
+            if assigned?.assigneeIsMe == true { return .assignee }
+            return entries.contains { $0.kind == .mentioned } ? .mentioned : .watching
         case .pullRequests: break
         }
         if events.contains(where: \.mine) { return .author }
@@ -374,7 +396,9 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         }
         switch lens {
         case .builds: return state == .passing ? .passing : .failing
-        case .jira: return role == .assignee ? .assignedToYou : .otherOpen
+        case .tasks:
+            if entries.last?.event?.kind == .digest { return .digests }
+            return role == .assignee ? .assignedToYou : role == .mentioned ? .mentioned : .otherOpen
         case .orders: return state == .ordered ? .orderPlaced : .onTheWay
         case .pullRequests: break
         }
@@ -388,7 +412,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             let verdict = entries.last { !$0.isMe && ($0.kind == .approved || $0.kind == .changesRequested) }
             let pushed = entries.last { $0.isMe && $0.kind == .updated }?.date
             if let verdict, verdict.kind == .changesRequested, pushed.map({ $0 < verdict.date }) ?? true { return .needsYou }
-        case .watching, .assignee:
+        case .watching, .assignee, .mentioned:
             break
         }
         return .waitingOnOthers

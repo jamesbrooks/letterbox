@@ -8,6 +8,7 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
     case needsYou, waitingOnOthers, doneThisWeek, doneEarlier, otherMail
     case builds, failing, passing, assignedToYou, otherOpen
     case onTheWay, orderPlaced
+    case mentioned, digests
 
     public var title: String {
         switch self {
@@ -29,6 +30,8 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         case .otherOpen: "Other Open"
         case .onTheWay: "On the Way"
         case .orderPlaced: "Ordered"
+        case .mentioned: "Mentioned"
+        case .digests: "Digests"
         }
     }
 
@@ -66,7 +69,7 @@ public struct DayGrouping: Sendable {
         return DayGroup.allCases.compactMap { group in grouped[group].map { (group, $0) } }
     }
 
-    public static let lensGroups: [DayGroup] = [.needsYou, .waitingOnOthers, .assignedToYou, .otherOpen, .onTheWay, .orderPlaced, .failing, .passing, .doneThisWeek, .doneEarlier, .builds, .otherMail]
+    public static let lensGroups: [DayGroup] = [.needsYou, .waitingOnOthers, .assignedToYou, .mentioned, .otherOpen, .onTheWay, .orderPlaced, .failing, .passing, .doneThisWeek, .doneEarlier, .builds, .digests, .otherMail]
 
     public func timeLabel(for date: Date) -> String {
         timeLabeler()(date)

@@ -81,7 +81,7 @@ extension MailCache {
         }
         try refreshLensItems(db, keys: keys)
         try db.execute(sql: "UPDATE lensItem SET autoArchived = state WHERE lens IN (?, ?) AND state IN (?, ?) AND autoArchived IS NULL",
-                       arguments: [LensKind.builds.rawValue, LensKind.jira.rawValue, LensState.passing.rawValue, LensState.done.rawValue])
+                       arguments: [LensKind.builds.rawValue, LensKind.tasks.rawValue, LensState.passing.rawValue, LensState.done.rawValue])
     }
 
     static func addLensLive(_ db: Database) throws {

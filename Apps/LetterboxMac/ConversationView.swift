@@ -485,14 +485,19 @@ private struct LensCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(item.lens == .builds || item.lens == .orders ? item.detailLine : item.title)
+            Text(item.lens == .builds || item.lens == .orders ? item.detailLine : item.provider == .asana ? item.heading : item.title)
                 .font(.system(size: 15, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-            if item.lens == .jira {
-                Label(item.role == .assignee ? "Assigned to you" : item.assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" } ?? "Assignee not in the emails", systemImage: "person")
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.color(.secondaryText))
+            if item.lens == .tasks, !item.isDigest {
+                HStack(spacing: 14) {
+                    Label(item.assigneeLine ?? "Assignee not in the emails", systemImage: "person")
+                    if let due = item.dueLine {
+                        Label(due, systemImage: "calendar")
+                    }
+                }
+                .font(.system(size: 12))
+                .foregroundStyle(theme.color(.secondaryText))
             }
             if item.lens == .orders {
                 OrderDetails(item: item)
@@ -551,12 +556,12 @@ private struct LensCard: View {
         .task(id: item.key) { if item.lens == .pullRequests { model?.mail.refreshLive(item) } }
     }
 
-    /// "team/repo #12", "team/repo · main on Bitbucket", "HB-12 · example.atlassian.net".
+    /// "team/repo #12", "team/repo · main on Bitbucket", "HB-12 · example.atlassian.net", "Asana · Website".
     private func place(_ item: LensItem) -> String {
         switch item.lens {
         case .pullRequests: "\(item.repo) #\(item.number)"
         case .builds: "\(item.repo) · \(item.branch ?? "") on \(item.provider.name)"
-        case .jira: "\(item.issue ?? "") · \(item.repo)"
+        case .tasks: item.provider == .asana ? ["Asana", item.task?.project].compactMap { $0 }.joined(separator: " · ") : "\(item.issue ?? "") · \(item.repo)"
         case .orders: [item.heading, item.order?.numberLine].compactMap { $0 }.joined(separator: " · ")
         }
     }
@@ -798,9 +803,10 @@ struct LensPill: View {
         }
     }
 
-    /// Open Jira issues are blue, as in Jira, rather than an open pull request's green.
+    /// Open tasks are blue, as in Jira, rather than an open pull request's green; the digest row is grey.
     static func colour(_ item: LensItem) -> Color {
-        item.lens == .jira && item.state == .open ? Color(red: 0.0, green: 0.4, blue: 0.8) : colour(item.state)
+        if item.isDigest { return colour(.ordered) }
+        return item.lens == .tasks && item.state == .open ? Color(red: 0.0, green: 0.4, blue: 0.8) : colour(item.state)
     }
 }
 

@@ -359,6 +359,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v16-orders-and-invites") { db in
             try addOrdersAndInvites(db)
         }
+        migrator.registerMigration("v17-tasks-lens") { db in
+            try addTasks(db)
+        }
         return migrator
     }
 
@@ -554,7 +557,7 @@ public final class MailCache: Sendable {
             return []
         }
         let found = try CachedMessage.filter(Column("accountID") == accountID && Column("threadID") == thread.id
-            && (Column("code") != nil || Column("signInLink") != nil || Column("invite") != nil || Column("lensKey").like("order:%"))).fetchAll(db)
+            && (Column("code") != nil || Column("signInLink") != nil || Column("invite") != nil || Column("lensKey").like("order:%") || Column("lensKey").like("asana:%"))).fetchAll(db)
         let earlier = Dictionary(found.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
         var keys = Set<String>()
         for message in messages {
@@ -567,6 +570,13 @@ public final class MailCache: Sendable {
                     cached.lensEvent = kept.lensEvent
                     cached.lensKey = kept.lensKey
                 }
+                if kept.lensEvent?.task?.fromBody == true, cached.lensEvent?.provider == .asana {
+                    cached.lensEvent = kept.lensEvent
+                    cached.lensKey = kept.lensKey
+                }
+            }
+            if let event = cached.lensEvent, event.provider == .asana, let key = try adoptedTaskKey(db, event: event) {
+                cached.lensKey = key
             }
             if let event = cached.lensEvent, event.lens == .orders, event.order?.number == nil, let key = try adoptedOrderKey(db, event: event) {
                 cached.lensKey = key
