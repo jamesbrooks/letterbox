@@ -54,6 +54,12 @@ struct SearchQueryTests {
         #expect(SearchQuery("http://example.com 10:30").isLocallySupported)
         #expect(SearchQuery("  ").isEmpty)
     }
+
+    @Test func highlightsMarkWordStartsOnly() {
+        let text = "Tile quote: retiled Café tiles"
+        let marked = SearchHighlight.ranges(of: ["tile", "cafe"], in: text).map { String(text[$0]) }
+        #expect(marked == ["Tile", "tile", "Café"])
+    }
 }
 
 struct LocalSearchTests {

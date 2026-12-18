@@ -240,7 +240,10 @@ final class AppModel {
         return model
     }
 
+    static let searchAllMailboxesKey = "searchAllMailboxes"
+
     private func start(config: AppConfig, theme: Theme) {
+        mail.searchAllMailboxes = UserDefaults.standard.object(forKey: Self.searchAllMailboxesKey) as? Bool ?? true
         apply(config, theme: theme)
         observers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.mail.dayChanged() }

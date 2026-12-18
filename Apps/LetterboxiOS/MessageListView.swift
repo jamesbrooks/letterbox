@@ -21,7 +21,7 @@ struct MessageListView: View {
                 Section {
                     ForEach(section.rows, id: \.viewID) { row in
                         NavigationLink(value: Route.conversation(row.conversation)) {
-                            MessageRow(row: row)
+                            MessageRow(row: row, highlights: highlights)
                         }
                         .tag(row.id)
                         .accessibilityIdentifier("row-\(row.id)")
@@ -51,6 +51,14 @@ struct MessageListView: View {
                     .onAppear { mail.loadMore() }
                     .id(mail.listCount)
             }
+            if mail.isSearching, mail.selection == selection, searchHasMore {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(theme.color(.list))
+                    .listRowSeparator(.hidden)
+                    .onAppear { mail.reachedEndOfList() }
+                    .id("search-\(mail.listCount)-\(mail.gmailSearch == .searching)")
+            }
         }
         .listStyle(.plain)
         .animation(leaving.isEmpty ? nil : .default, value: mail.rowIDs)
@@ -60,6 +68,11 @@ struct MessageListView: View {
         .environment(\.editMode, $editMode)
         .refreshable { await mail.syncAllAndWait() }
         .overlay { emptyState }
+        .searchable(text: Binding(get: { mail.searchText }, set: { mail.searchText = $0 }), prompt: "Search")
+        .searchScopes(Binding(get: { mail.searchAllMailboxes }, set: { setSearchAllMailboxes($0) }), activation: .onSearchPresentation) {
+            Text("All Mailboxes").tag(true)
+            Text(mail.mailboxTitle).tag(false)
+        }
         .navigationTitle(title)
         .navigationSubtitle(isEditing ? "" : countLine)
         .toolbarTitleDisplayMode(.inlineLarge)
@@ -107,6 +120,7 @@ struct MessageListView: View {
             .accessibilityIdentifier("editButton")
         }
         if !isEditing {
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
             ToolbarSpacer(placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
                 ComposeButton(model: model)
@@ -152,8 +166,32 @@ struct MessageListView: View {
         editMode = .inactive
     }
 
+    private var highlights: [String] {
+        mail.isSearching ? mail.highlightTerms : []
+    }
+
+    private var searchHasMore: Bool {
+        switch mail.gmailSearch {
+        case .searching, .done(more: true): true
+        default: false
+        }
+    }
+
+    private func setSearchAllMailboxes(_ all: Bool) {
+        mail.searchAllMailboxes = all
+        UserDefaults.standard.set(all, forKey: AppModel.searchAllMailboxesKey)
+    }
+
     private var countLine: String {
         guard mail.selection == selection else { return "" }
+        if mail.isSearching {
+            let results = "\(mail.listCount) \(mail.listCount == 1 ? "result" : "results")"
+            switch mail.gmailSearch {
+            case .searching: return results + " · Searching older mail…"
+            case .failed(let reason): return results + " · " + reason
+            default: return results
+            }
+        }
         var line = "\(mail.listTotal.formatted()) \(mail.listTotal == 1 ? "message" : "messages"), \(mail.listUnread.formatted()) unread"
         if mail.isOffline {
             line += mail.pendingActionCount > 0 ? " · Offline, \(mail.pendingActionCount) waiting" : " · Offline"
@@ -166,6 +204,12 @@ struct MessageListView: View {
     @ViewBuilder private var emptyState: some View {
         if !mail.sections.isEmpty {
             EmptyView()
+        } else if mail.isSearching {
+            if mail.gmailSearch == .searching || mail.gmailSearch == .idle {
+                ProgressView("Searching…")
+            } else {
+                ContentUnavailableView.search(text: mail.searchText)
+            }
         } else if !mail.isConfigured {
             ContentUnavailableView("Not Connected to Google", systemImage: "key", description: Text("Letterbox needs the iPhone's Google OAuth client ID. Put GOOGLE_IOS_CLIENT_ID in Config/Local.xcconfig and rebuild."))
         } else if mail.isLoadingList || (mail.accounts.contains { $0.isSyncing } && mail.listCount == 0) {
@@ -208,8 +252,18 @@ struct MoveMenu: View {
 private struct MessageRow: View {
     @Environment(\.theme) private var theme
     let row: ListRow
+    let highlights: [String]
 
     private var conversation: Conversation { row.conversation }
+
+    /// The text with every word starting with a search term marked, as on the Mac.
+    private func marked(_ text: String) -> AttributedString {
+        var result = AttributedString(text)
+        for range in SearchHighlight.ranges(of: highlights, in: text) {
+            if let marked = Range(range, in: result) { result[marked].backgroundColor = theme.color(.accent).opacity(0.28) }
+        }
+        return result
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
@@ -219,7 +273,7 @@ private struct MessageRow: View {
                 .padding(.top, 6)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(conversation.sender)
+                    Text(marked(conversation.sender))
                         .font(.headline)
                         .lineLimit(1)
                     Spacer(minLength: 6)
@@ -228,7 +282,7 @@ private struct MessageRow: View {
                         .foregroundStyle(theme.color(.secondaryText))
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(conversation.subject)
+                    Text(marked(conversation.subject))
                         .font(.subheadline)
                         .lineLimit(1)
                     Spacer(minLength: 0)
@@ -243,7 +297,7 @@ private struct MessageRow: View {
                             .foregroundStyle(theme.color(.threadCount))
                     }
                 }
-                Text(conversation.snippet)
+                Text(marked(conversation.snippet))
                     .font(.subheadline)
                     .foregroundStyle(theme.color(.secondaryText))
                     .lineLimit(2)

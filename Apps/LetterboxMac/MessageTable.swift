@@ -522,13 +522,8 @@ final class MessageCellView: NSTableCellView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = field.lineBreakMode
         result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: result.length))
-        for term in terms {
-            var searchRange = text.startIndex ..< text.endIndex
-            while let found = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], range: searchRange) {
-                let atWordStart = found.lowerBound == text.startIndex || !text[text.index(before: found.lowerBound)].isLetter && !text[text.index(before: found.lowerBound)].isNumber
-                if atWordStart { result.addAttribute(.backgroundColor, value: mark, range: NSRange(found, in: text)) }
-                searchRange = found.upperBound ..< text.endIndex
-            }
+        for found in SearchHighlight.ranges(of: terms, in: text) {
+            result.addAttribute(.backgroundColor, value: mark, range: NSRange(found, in: text))
         }
         return result
     }
