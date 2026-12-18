@@ -343,6 +343,10 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v12-lenses") { db in
             try createLenses(db)
         }
+        // One window refresh so caches with labels gone stale before the kept-thread refetch catch up.
+        migrator.registerMigration("v13-refresh-stale-labels") { db in
+            try db.execute(sql: "UPDATE syncState SET historyID = NULL")
+        }
         return migrator
     }
 
