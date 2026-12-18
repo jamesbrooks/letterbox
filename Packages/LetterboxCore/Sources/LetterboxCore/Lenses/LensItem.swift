@@ -39,7 +39,7 @@ public struct LensItemRecord: Codable, Sendable, Equatable, FetchableRecord, Per
     public var effectiveState: LensState { currentLive?.state ?? state }
 }
 
-/// One thing a lens folder shows as a row: a pull request across all its emails and threads.
+/// One thing a lens folder shows as a row: a pull request, a build branch or a Jira issue across all its emails and threads.
 public struct LensItem: Sendable, Hashable, Identifiable {
     public struct Entry: Sendable, Hashable {
         public var date: Date
@@ -49,11 +49,48 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         public var accountID: String
         public var messageID: String
         public var isUnread: Bool
+        public var event: LensEvent?
+        /// For Jira, whether the change named you as the assignee.
+        public var assigneeIsMe = false
 
-        /// "Mia Torres approved", or "You approved".
+        /// "Mia Torres approved", "CI failed on 9b1e3d7", "Sam Lee moved it In Review → Done".
         public var line: String {
             let who = isMe ? "You" : (actor.isEmpty ? "Someone" : actor)
-            return "\(who) \(Self.verb(kind))"
+            switch event?.lens {
+            case .builds?:
+                let run = event?.workflow ?? "Pipeline"
+                let commit = event?.commit.map { " on \($0.prefix(7))" } ?? ""
+                switch kind {
+                case .buildPassed: return "\(run) passed\(commit)"
+                case .buildStopped: return "\(run) stopped\(commit)"
+                default: return "\(run) failed\(commit)"
+                }
+            case .jira?:
+                return "\(who) \(jiraVerb)"
+            default:
+                return "\(who) \(Self.verb(kind))"
+            }
+        }
+
+        /// "In Review → Done", for a status change.
+        public var statusChange: String? {
+            guard kind == .statusChanged, let to = event?.toStatus else { return nil }
+            return event?.fromStatus.map { "\($0) → \(to)" } ?? to
+        }
+
+        private var jiraVerb: String {
+            switch kind {
+            case .statusChanged: return statusChange.map { "moved it \($0)" } ?? "changed the status"
+            case .assigned:
+                if assigneeIsMe { return "assigned it to you" }
+                return event?.assignee.map { $0 == "Unassigned" ? "unassigned it" : "assigned it to \($0)" } ?? "changed the assignee"
+            case .mentioned: return "mentioned you"
+            case .commented: return "commented"
+            case .created: return "created it"
+            case .resolved: return "resolved it"
+            case .reopened: return "reopened it"
+            default: return "updated it"
+            }
         }
 
         static func verb(_ kind: LensEvent.Kind) -> String {
@@ -68,9 +105,17 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             case .merged: "merged it"
             case .declined: "closed it"
             case .reopened: "reopened it"
-            case .other: "updated it"
+            default: "updated it"
             }
         }
+    }
+
+    /// A line of the card's timeline; runs of Jira comments share one.
+    public struct TimelineLine: Sendable, Hashable, Identifiable {
+        public var id: String
+        public var text: String
+        public var date: Date
+        public var isUnread: Bool
     }
 
     public struct Thread: Sendable, Hashable {
@@ -80,12 +125,13 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     }
 
     public enum Role: Sendable, Hashable {
-        case author, reviewer, watching
+        case author, reviewer, watching, assignee
     }
 
     public var key: String
     public var lens: LensKind
     public var provider: LensProvider
+    /// The repo, or for Jira the site's host.
     public var repo: String
     public var number: Int
     public var title: String
@@ -97,6 +143,13 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var group: DayGroup
     /// The last live state, shown in the card even while a newer email waits for a refresh.
     public var live: LivePullRequest?
+    public var branch: String?
+    /// The Jira key, such as `ABC-12`.
+    public var issue: String?
+    /// The Jira status the emails last showed.
+    public var status: String?
+    public var assignee: String?
+    public var streak: BuildStreak?
 
     public var id: String { key }
     public var emailCount: Int { events.count }
@@ -104,19 +157,84 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var latest: Entry { events[events.count - 1] }
     public var date: Date { latest.date }
 
-    public var stateTitle: String {
-        switch state {
-        case .open: "Open"
-        case .merged: "Merged"
-        case .declined: provider == .github ? "Closed" : "Declined"
+    /// The row's bold line.
+    public var heading: String {
+        switch lens {
+        case .pullRequests: title
+        case .builds: "\(repo) · \(branch ?? title)"
+        case .jira: [issue, title.isEmpty ? nil : title].compactMap { $0 }.joined(separator: " ")
         }
     }
 
-    /// `repo · 3 emails`
-    public var detailLine: String {
-        let base = "\(repo) · \(emailCount) \(emailCount == 1 ? "email" : "emails")"
-        guard let summary = live?.summary, !summary.isEmpty else { return base }
-        return base + " · " + summary
+    public var stateTitle: String {
+        switch state {
+        case .open: lens == .jira ? jiraStatus ?? "Open" : "Open"
+        case .merged: "Merged"
+        case .declined: provider == .github ? "Closed" : "Declined"
+        case .failing: "Failed"
+        case .passing: "Passed"
+        case .done: jiraStatus ?? "Done"
+        }
+    }
+
+    /// The emailed status when it agrees with the folded state.
+    private var jiraStatus: String? {
+        guard let status, JiraLens.isDone(status) == (state == .done) else { return nil }
+        return status
+    }
+
+    /// `repo · 3 emails`, the build streak, or the Jira assignee.
+    public var detailLine: String { detail(now: .now) }
+
+    public func detail(now: Date) -> String {
+        let emails = "\(emailCount) \(emailCount == 1 ? "email" : "emails")"
+        switch lens {
+        case .builds:
+            return streak?.line(now: now) ?? emails
+        case .jira:
+            let who = role == .assignee ? "Assigned to you" : assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" }
+            return [who, emails].compactMap { $0 }.joined(separator: " · ")
+        case .pullRequests:
+            let base = "\(repo) · \(emails)"
+            guard let summary = live?.summary, !summary.isEmpty else { return base }
+            return base + " · " + summary
+        }
+    }
+
+    /// The row's snippet: the latest event, or for Jira the latest status change.
+    public var snippetLine: String {
+        if lens == .jira, let change = events.last(where: { $0.statusChange != nil }) {
+            return change.statusChange! + (change.messageID == latest.messageID ? "" : " · " + latest.line)
+        }
+        return latest.line
+    }
+
+    /// The card's timeline, newest first; consecutive Jira comments fold into one line.
+    public var timeline: [TimelineLine] {
+        var lines: [TimelineLine] = []
+        var run: [Entry] = []
+        func flush() {
+            guard let last = run.last else { return }
+            if run.count == 1 {
+                lines.append(TimelineLine(id: last.messageID, text: last.line, date: last.date, isUnread: last.isUnread))
+            } else {
+                var names: [String] = []
+                for entry in run.reversed() where !names.contains(entry.isMe ? "You" : entry.actor) { names.append(entry.isMe ? "You" : entry.actor) }
+                let who = names.count == 1 ? names[0] : names.count == 2 ? "\(names[0]) and \(names[1])" : "\(names[0]) and \(names.count - 1) others"
+                lines.append(TimelineLine(id: last.messageID, text: "\(who) commented (\(run.count))", date: last.date, isUnread: run.contains(where: \.isUnread)))
+            }
+            run = []
+        }
+        for entry in events {
+            if lens == .jira, entry.kind == .commented {
+                run.append(entry)
+            } else {
+                flush()
+                lines.append(TimelineLine(id: entry.messageID, text: entry.line, date: entry.date, isUnread: entry.isUnread))
+            }
+        }
+        flush()
+        return lines.reversed()
     }
 
     /// The item with a newer stored record applied, so an open card follows live refreshes.
@@ -125,14 +243,27 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         var item = self
         item.state = record.effectiveState
         item.live = record.live
-        item.group = Self.group(state: item.state, role: role, entries: events, live: record.currentLive, now: now)
+        item.group = Self.group(lens: lens, state: item.state, role: role, entries: events, live: record.currentLive, now: now)
         return item
     }
 
     public var url: URL? {
-        switch provider {
-        case .bitbucket: URL(string: "https://bitbucket.org/\(repo)/pull-requests/\(number)")
-        case .github: URL(string: "https://github.com/\(repo)/pull/\(number)")
+        switch (lens, provider) {
+        case (.jira, _): issue.flatMap { URL(string: "https://\(repo)/browse/\($0)") }
+        case (.builds, .bitbucket): URL(string: "https://bitbucket.org/\(repo)/pipelines")
+        case (.builds, _):
+            URL(string: "https://github.com/\(repo)/actions?query=" + ("branch:" + (branch ?? "")).addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+        case (_, .bitbucket): URL(string: "https://bitbucket.org/\(repo)/pull-requests/\(number)")
+        case (_, _): URL(string: "https://github.com/\(repo)/pull/\(number)")
+        }
+    }
+
+    /// What the card's Open button and help text call the item.
+    public var noun: String {
+        switch lens {
+        case .pullRequests: "pull request"
+        case .builds: "branch's builds"
+        case .jira: "issue"
         }
     }
 
@@ -148,22 +279,41 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         let events = sorted.compactMap(\.lensEvent)
         guard let last = events.last, let fold = Lenses.fold(events) else { return nil }
         let entries = sorted.map { message in
-            Entry(date: message.date, kind: message.lensEvent?.kind ?? .other, actor: message.fromName, isMe: me.isMe(message.fromName), accountID: message.accountID, messageID: message.messageID, isUnread: message.isUnread)
+            let actor = last.lens == .jira ? jiraActor(message.fromName) : message.fromName
+            let event = message.lensEvent
+            return Entry(date: message.date, kind: event?.kind ?? .other, actor: actor, isMe: me.isMe(actor), accountID: message.accountID, messageID: message.messageID,
+                         isUnread: message.isUnread, event: event, assigneeIsMe: event.map { $0.lens == .jira && ($0.mine || $0.assignee.map(me.isMe) == true) } ?? false)
         }
         var threads: [Thread] = []
         for message in sorted.reversed() where !threads.contains(where: { $0.accountID == message.accountID && $0.threadID == message.threadID }) {
             threads.append(Thread(accountID: message.accountID, threadID: message.threadID, newestMessageID: message.messageID))
         }
         let state = record?.effectiveState ?? fold.state
-        let role = role(events: events, entries: entries)
+        let role = role(lens: last.lens, events: events, entries: entries)
+        let assigned = entries.last { $0.kind == .assigned || $0.event?.assignee != nil }
         return LensItem(
             key: key, lens: last.lens, provider: last.provider, repo: last.repo, number: last.number,
             title: fold.title, state: state, role: role, events: entries, threads: threads,
-            group: group(state: state, role: role, entries: entries, live: record?.currentLive, now: now), live: record?.live
+            group: group(lens: last.lens, state: state, role: role, entries: entries, live: record?.currentLive, now: now), live: record?.live,
+            branch: last.branch, issue: last.issue, status: events.last { $0.toStatus != nil }?.toStatus,
+            assignee: assigned.flatMap { $0.assigneeIsMe ? "You" : $0.event?.assignee },
+            streak: last.lens == .builds ? BuildStreak(entries.map { ($0.kind, $0.date) }) : nil
         )
     }
 
-    static func role(events: [LensEvent], entries: [Entry]) -> Role {
+    /// "Mia Torres (Jira)" is Mia Torres.
+    static func jiraActor(_ name: String) -> String {
+        name.hasSuffix(" (Jira)") ? String(name.dropLast(7)) : name
+    }
+
+    static func role(lens: LensKind, events: [LensEvent], entries: [Entry]) -> Role {
+        switch lens {
+        case .builds: return .watching
+        case .jira:
+            let assigned = entries.last { $0.kind == .assigned || $0.event?.assignee != nil }
+            return assigned?.assigneeIsMe == true ? .assignee : .watching
+        case .pullRequests: break
+        }
         if events.contains(where: \.mine) { return .author }
         if zip(events, entries).contains(where: { ($0.kind == .opened || $0.kind == .updated) && $1.isMe }) { return .author }
         if entries.contains(where: { $0.kind == .reviewRequested }) { return .reviewer }
@@ -173,10 +323,15 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         return .watching
     }
 
-    static func group(state: LensState, role: Role, entries: [Entry], live: LivePullRequest? = nil, now: Date) -> DayGroup {
+    static func group(lens: LensKind = .pullRequests, state: LensState, role: Role, entries: [Entry], live: LivePullRequest? = nil, now: Date) -> DayGroup {
         if state.isDone {
             let last = entries.last?.date ?? .distantPast
             return now.timeIntervalSince(last) <= 7 * 86400 ? .doneThisWeek : .doneEarlier
+        }
+        switch lens {
+        case .builds: return state == .passing ? .passing : .failing
+        case .jira: return role == .assignee ? .assignedToYou : .otherOpen
+        case .pullRequests: break
         }
         if let group = live?.group() { return group }
         switch role {
@@ -188,7 +343,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             let verdict = entries.last { !$0.isMe && ($0.kind == .approved || $0.kind == .changesRequested) }
             let pushed = entries.last { $0.isMe && $0.kind == .updated }?.date
             if let verdict, verdict.kind == .changesRequested, pushed.map({ $0 < verdict.date }) ?? true { return .needsYou }
-        case .watching:
+        case .watching, .assignee:
             break
         }
         return .waitingOnOthers

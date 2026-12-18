@@ -32,6 +32,8 @@ public final class ReaderStore {
     public private(set) var unsubscribedNow: [String: UnsubscribeRecord] = [:]
     /// Set while a folder has a lens, so a thread opened from search or another mailbox shows its lens item.
     @ObservationIgnored public var lensIdentity: LensIdentity?
+    /// The lenses some folder shows; mail of other lenses opens as a plain thread.
+    @ObservationIgnored public var lensKinds = Set(LensKind.allCases)
 
     @ObservationIgnored private let loader: BodyLoader?
     @ObservationIgnored private var threadTask: Task<Void, Never>?
@@ -102,6 +104,7 @@ public final class ReaderStore {
         guard let loader else { return }
         isLoading = true
         let me = lensIdentity
+        let kinds = lensKinds
         threadTask = Task { [weak self] in
             var thread: [CachedMessage]
             var presentation = ConversationPresentation.choose(for: conversation, messages: [])
@@ -109,7 +112,7 @@ public final class ReaderStore {
                 thread = (try? await loader.threads(of: item)) ?? []
             } else {
                 thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
-                if let me, let key = thread.last(where: { $0.lensKey != nil })?.lensKey {
+                if let me, let key = thread.last(where: { $0.lensEvent.map { kinds.contains($0.lens) } ?? false })?.lensKey {
                     let emails = (try? await loader.lensMessages(key)) ?? []
                     if let item = LensItem.build(from: emails, me: me).first {
                         presentation = .lens(item)

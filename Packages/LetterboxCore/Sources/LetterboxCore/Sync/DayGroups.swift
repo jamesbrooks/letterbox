@@ -6,6 +6,7 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
     case gmailResults
     /// A lens folder's groups, in place of days.
     case needsYou, waitingOnOthers, doneThisWeek, doneEarlier, otherMail
+    case builds, failing, passing, assignedToYou, otherOpen
 
     public var title: String {
         switch self {
@@ -20,6 +21,11 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         case .doneThisWeek: "Done This Week"
         case .doneEarlier: "Done Earlier"
         case .otherMail: "Other Mail"
+        case .builds: "Builds"
+        case .failing: "Failing"
+        case .passing: "Passing"
+        case .assignedToYou: "Assigned to You"
+        case .otherOpen: "Other Open"
         }
     }
 
@@ -57,7 +63,7 @@ public struct DayGrouping: Sendable {
         return DayGroup.allCases.compactMap { group in grouped[group].map { (group, $0) } }
     }
 
-    public static let lensGroups: [DayGroup] = [.needsYou, .waitingOnOthers, .doneThisWeek, .doneEarlier, .otherMail]
+    public static let lensGroups: [DayGroup] = [.needsYou, .waitingOnOthers, .assignedToYou, .otherOpen, .failing, .passing, .doneThisWeek, .doneEarlier, .builds, .otherMail]
 
     public func timeLabel(for date: Date) -> String {
         timeLabeler()(date)

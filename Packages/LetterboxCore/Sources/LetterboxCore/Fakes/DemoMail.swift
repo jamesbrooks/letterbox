@@ -14,7 +14,7 @@ public enum DemoMail {
         for (index, account) in accounts.enumerated() {
             let labels = FakeGmailServer.defaultLabels + (index == 0
                 ? [GmailLabel(id: "Label_1", name: "Receipts"), GmailLabel(id: "Label_2", name: "Family"), GmailLabel(id: "Label_3", name: "Travel")]
-                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests")]
+                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests"), GmailLabel(id: jiraLabel, name: "Jira")]
             server.addAccount(account.gmail, labels: labels)
             try tokens.setRefreshToken(server.issueRefreshToken(for: account.gmail), for: account.id)
             let me = account.identities.first?.address ?? account.gmail
@@ -42,15 +42,18 @@ public enum DemoMail {
     }
 
     static let pullRequestsLabel = "Label_9"
+    static let jiraLabel = "Label_10"
 
-    /// Adds a Pull Requests lens folder over both demo accounts when the config has no lens folder, so `--demo` shows the lens.
+    /// Adds Pull Requests and Jira lens folders over both demo accounts when the config has none, so `--demo` shows the lenses.
     @MainActor public static func withLensFolder(_ config: AppConfig) -> AppConfig {
-        guard !config.sidebar.folders.contains(where: { $0.lens != nil }) else { return config }
         var config = config
         let ids = config.accounts.isEmpty ? ["personal", "work"] : config.accounts.map(\.id)
-        let folder = AppConfig.Folder(name: "Pull Requests", icon: "arrow.triangle.pull", labels: ids.map { AppConfig.LabelReference(accountID: $0, name: "Pull Requests") }, lens: .pullRequests)
-        config.sidebar.favourites.removeAll { if case .folder(let old) = $0 { old.name.lowercased() == folder.name.lowercased() } else { false } }
-        config.sidebar.favourites.insert(.folder(folder), at: min(1, config.sidebar.favourites.count))
+        for (lens, name, icon) in [(LensKind.jira, "Jira", "checklist"), (.pullRequests, "Pull Requests", "arrow.triangle.pull")] {
+            guard !config.sidebar.folders.contains(where: { $0.lens == lens }) else { continue }
+            let folder = AppConfig.Folder(name: name, icon: icon, labels: ids.map { AppConfig.LabelReference(accountID: $0, name: name) }, lens: lens)
+            config.sidebar.favourites.removeAll { if case .folder(let old) = $0 { old.name.lowercased() == folder.name.lowercased() } else { false } }
+            config.sidebar.favourites.insert(.folder(folder), at: min(1, config.sidebar.favourites.count))
+        }
         return config
     }
 
@@ -74,7 +77,12 @@ public enum DemoMail {
             pr(475, "Log slow queries over 500 ms", [("Ravi Kim", "added you as a reviewer on", 4 * day, false), ("James Brooks", "approved", 3 * day, false), ("Ravi Kim", "commented on", day, true)])
             pr(470, "Upgrade the web framework to 8.1", [("Jan Ito", "added you as a reviewer on", 5 * day, false), ("James Brooks", "approved", 4 * day, false), ("Jan Ito", "merged", 2 * day, false)])
             pr(466, "Remove the old export endpoint", [("Pat Ng", "added you as a reviewer on", 14 * day, false), ("Pat Ng", "declined", 12 * day, false)])
-            add("bb-pipeline", nil, unread, "Bitbucket <\(bitbucket)>", "[Bitbucket] Pipeline for main failed on 4f2c9a1 (\(repo))", 90, "\(repo) Failed 3 min 12 sec main pipelines committed 4f2c9a1 View this pipeline")
+            let pipelines = "Bitbucket <notifications-noreply@bitbucket.org>"
+            for (offset, run) in [("main", "fixed", "8c01d2e", 2 * day, false), ("main", "failed", "a93be10", 300, false), ("main", "failed", "5d7e2c4", 200, false), ("main", "failed", "4f2c9a1", 90, true),
+                                  ("fix/basket-timeout", "failed", "c2f8e17", day, false), ("fix/basket-timeout", "fixed", "e6b4a90", 360, true)].enumerated() {
+                add("bb-pipeline-\(offset)", nil, run.4 ? unread : folder, pipelines, "[Bitbucket] Pipeline for \(run.0) \(run.1) on \(run.2) (\(repo))", run.3,
+                    "\(repo) \(run.1.capitalized) 3 min 12 sec \(run.0) pipelines committed \(run.2) View this pipeline")
+            }
         } else {
             let github = "notifications@github.com"
             let repo = "pippin-labs/garden-planner"
@@ -94,7 +102,36 @@ public enum DemoMail {
                 ("James Brooks", "Merged #28 into main. You are receiving this email because you authored the thread.", 2 * day - 30, false),
             ])
             add("gh-run", nil, folder, "James Brooks <\(github)>", "[\(repo)] Run failed: CI - main (9b1e3d7)", 3 * day, "[\(repo)] CI workflow run CI: All jobs have failed View workflow run")
+            add("gh-run-2", nil, unread, "Alex Morgan <\(github)>", "[\(repo)] PR run failed: CI - frost-dates (3e5a7c2)", 240, "[\(repo)] CI workflow run CI: Some jobs were not successful View workflow run")
         }
+    }
+
+    /// Made-up Jira mail from two invented sites for the work account's Jira label.
+    static func jiraMail(index: Int, add: (_ id: String, _ thread: String?, _ labels: [String], _ from: String, _ subject: String, _ minutesAgo: Double, _ text: String) -> Void) {
+        guard index == 1 else { return }
+        let day = 1440.0
+        func issue(_ site: String, _ project: String, _ key: String, _ title: String, _ events: [(String, String, Double, Bool)]) {
+            for (offset, event) in events.enumerated() {
+                let text = "\(event.0) \(event.1.hasPrefix(":") ? "1 made an update" : event.1) \(project) / \(key) \(title) \(event.0) 09:00 AM Local Time\(event.1.hasPrefix(":") ? " " + event.1.dropFirst(2) + " View work item" : "")"
+                add("jira-\(key)-\(offset)", "jira-\(key)", event.3 ? [jiraLabel, "UNREAD"] : [jiraLabel], "\(event.0) (Jira) <jira@\(site)>", "[JIRA] (\(key)) \(title)", event.2, text)
+            }
+        }
+        let harbour = "harbourline-example.atlassian.net"
+        issue(harbour, "Harbourline", "HB-12", "Show fares in the basket", [
+            ("Tom Reid", "created a work item", 3 * day, false),
+            ("Tom Reid", ": Assignee : Unassigned James Brooks", 3 * day - 10, false),
+            ("James Brooks", ": Status : Selected for Development In Progress", 2 * day, false),
+            ("Mia Torres", "added a new comment.", day, false),
+            ("Tom Reid", "added a new comment.", 600, true),
+        ])
+        issue(harbour, "Harbourline", "HB-9", "Round fares to the nearest cent", [
+            ("Priya Shah", ": Assignee : James Brooks Priya Shah", 4 * day, false),
+            ("Priya Shah", ": Status : In Review Done", day, false),
+        ])
+        issue("pippin-example.atlassian.net", "Pippin", "PL-4", "Tidy the release checklist", [
+            ("Sam Lee", ": Assignee : Unassigned Sam Lee", 2 * day, false),
+            ("Sam Lee", ": Status : Backlog In Progress", 300, true),
+        ])
     }
 
     /// Answers every one-click unsubscribe with 200, so demo mode never reaches the network.
@@ -253,6 +290,9 @@ public enum DemoMail {
         }
 
         pullRequestMail(index: index) { id, thread, labels, from, subject, minutesAgo, text in
+            add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
+        }
+        jiraMail(index: index) { id, thread, labels, from, subject, minutesAgo, text in
             add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
         }
 

@@ -112,7 +112,7 @@ public struct LiveTarget: Sendable, Hashable {
 
     public init?(key: String) {
         guard let colon = key.firstIndex(of: ":"), let hash = key.lastIndex(of: "#"), colon < hash,
-              let provider = LensProvider(rawValue: String(key[..<colon])), let number = Int(key[key.index(after: hash)...]) else { return nil }
+              let provider = LensProvider(rawValue: String(key[..<colon])), provider != .jira, let number = Int(key[key.index(after: hash)...]) else { return nil }
         let repo = String(key[key.index(after: colon)..<hash])
         guard repo.split(separator: "/").count == 2, repo.allSatisfy({ $0.isLetter || $0.isNumber || "-_./".contains($0) }) else { return nil }
         self.key = key

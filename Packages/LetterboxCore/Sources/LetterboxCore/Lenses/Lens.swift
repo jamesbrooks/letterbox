@@ -3,36 +3,52 @@ import Foundation
 /// A kind of notification mail a folder can say it holds; the config's `lens` value.
 public enum LensKind: String, CaseIterable, Codable, Sendable {
     case pullRequests = "pull-requests"
+    case builds
+    case jira
 
     var lens: any Lens {
         switch self {
         case .pullRequests: PullRequestLens()
+        case .builds: BuildLens()
+        case .jira: JiraLens()
         }
     }
 
     /// The states `auto_archive` may name, by their config spelling.
     public var autoArchiveStates: [String: LensState] {
         switch self {
-        case .pullRequests: ["merged": .merged, "declined": .declined, "closed": .declined]
+        case .pullRequests: ["merged": .merged, "declined": .declined, "closed": .declined, "passing": .passing]
+        case .builds: ["passing": .passing]
+        case .jira: ["done": .done]
+        }
+    }
+
+    /// The items a folder with this lens lists; build mail sits with pull requests.
+    public var shows: Set<LensKind> {
+        switch self {
+        case .pullRequests: [.pullRequests, .builds]
+        case .builds: [.builds]
+        case .jira: [.jira]
         }
     }
 }
 
 /// Where an item stands, folded from its events (and in L3 from live state).
 public enum LensState: String, Codable, Sendable, CaseIterable {
-    case open, merged, declined
+    case open, merged, declined, failing, passing, done
 
-    public var isDone: Bool { self != .open }
+    public var isDone: Bool { self == .merged || self == .declined || self == .done }
 }
 
 /// What the service behind an item is.
 public enum LensProvider: String, Codable, Sendable {
-    case bitbucket, github
+    case bitbucket, github, jira
 
     public var name: String {
         switch self {
         case .bitbucket: "Bitbucket"
         case .github: "GitHub"
+        case .jira: "Jira"
         }
     }
 }
@@ -41,18 +57,30 @@ public enum LensProvider: String, Codable, Sendable {
 public struct LensEvent: Codable, Sendable, Hashable {
     public enum Kind: String, Codable, Sendable {
         case opened, reviewRequested, commented, approved, unapproved, changesRequested, updated, merged, declined, reopened, other
+        case buildFailed, buildPassed, buildStopped
+        case created, statusChanged, assigned, mentioned, resolved
     }
 
     public var lens: LensKind
     public var kind: Kind
     public var provider: LensProvider
+    /// The repo, or for Jira the site's host.
     public var repo: String
     public var number: Int
     public var title: String
-    /// The email says it went to you because you wrote the item.
+    /// The email says it's about you: you wrote the pull request, or the issue was assigned to you.
     public var mine = false
+    public var branch: String?
+    public var commit: String?
+    public var workflow: String?
+    /// The Jira issue key, such as `ABC-12`.
+    public var issue: String?
+    public var fromStatus: String?
+    public var toStatus: String?
+    public var assignee: String?
 
-    public init(lens: LensKind = .pullRequests, kind: Kind, provider: LensProvider, repo: String, number: Int, title: String, mine: Bool = false) {
+    public init(lens: LensKind = .pullRequests, kind: Kind, provider: LensProvider, repo: String, number: Int, title: String, mine: Bool = false,
+                branch: String? = nil, commit: String? = nil, workflow: String? = nil, issue: String? = nil, fromStatus: String? = nil, toStatus: String? = nil, assignee: String? = nil) {
         self.lens = lens
         self.kind = kind
         self.provider = provider
@@ -60,6 +88,13 @@ public struct LensEvent: Codable, Sendable, Hashable {
         self.number = number
         self.title = title
         self.mine = mine
+        self.branch = branch
+        self.commit = commit
+        self.workflow = workflow
+        self.issue = issue
+        self.fromStatus = fromStatus
+        self.toStatus = toStatus
+        self.assignee = assignee
     }
 
     /// The item's stable key, such as `bitbucket:team/repo#482`.

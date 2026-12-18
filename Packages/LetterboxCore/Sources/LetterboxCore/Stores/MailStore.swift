@@ -993,7 +993,7 @@ public final class MailStore {
         if search == nil, let folder = lensFolder {
             lensRows = lensConversations(folder)
             conversations = lensRows!.items + lensRows!.others
-            refreshLive(lensRows!.items.compactMap { $0.lens }.filter { $0.state == .open }.map(\.key), reason: .folderShown)
+            refreshLive(lensRows!.items.compactMap { $0.lens }.filter { $0.lens == .pullRequests && $0.state == .open }.map(\.key), reason: .folderShown)
         } else if let search {
             conversations = search.local
             older = search.olderConversations()
@@ -1013,8 +1013,8 @@ public final class MailStore {
         grouping.now = .now
         let label = grouping.timeLabeler()
         var newSections: [ListSection]
-        if lensRows != nil {
-            let groups = Dictionary(grouping: local) { $0.lens?.group ?? .otherMail }
+        if lensRows != nil, let folder = lensFolder {
+            let groups = Dictionary(grouping: local) { Self.lensGroup($0, folder: folder) }
             newSections = DayGrouping.lensGroups.compactMap { group in
                 groups[group].map { ListSection(group: group, rows: $0.map { ListRow(conversation: $0, time: label($0.date), group: group) }) }
             }

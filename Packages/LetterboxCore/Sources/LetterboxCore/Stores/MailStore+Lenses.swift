@@ -12,6 +12,11 @@ extension MailStore {
         config.sidebar.folders.contains { $0.lens != nil } ? LensIdentity(config: config) : nil
     }
 
+    /// The lenses the configured folders show.
+    public var lensKinds: Set<LensKind> {
+        Set(config.sidebar.folders.compactMap(\.lens).flatMap(\.shows))
+    }
+
     /// Each account's label ids in a folder.
     func lensLabels(_ folder: AppConfig.Folder) -> [String: Set<String>] {
         Dictionary(grouping: folder.labels(in: accounts), by: \.accountID).mapValues { Set($0.map(\.label.id)) }
@@ -34,7 +39,7 @@ extension MailStore {
     /// The lens folder's rows, cut at the same frontier as a plain folder so later pages never land above them.
     func lensConversations(_ folder: AppConfig.Folder) -> (items: [Conversation], others: [Conversation]) {
         let frontier = liveConversations().frontier
-        let rows = Conversation.buildLens(from: liveMessages(), labels: lensLabels(folder), records: snapshot.lensRecords, me: LensIdentity(config: config))
+        let rows = Conversation.buildLens(from: liveMessages(), labels: lensLabels(folder), records: snapshot.lensRecords, me: LensIdentity(config: config), lens: folder.lens)
         guard let frontier else { return rows }
         return (rows.items.filter { $0.date >= frontier }, rows.others.filter { $0.date >= frontier })
     }
@@ -55,16 +60,25 @@ extension MailStore {
         }
     }
 
-    /// Archives cached items that have reached a state their folder's `auto_archive` names, once per state.
+    /// The list group of a row in a lens folder; build items sit together in a pull requests folder.
+    nonisolated static func lensGroup(_ conversation: Conversation, folder: AppConfig.Folder) -> DayGroup {
+        guard let item = conversation.lens else { return .otherMail }
+        return folder.lens == .pullRequests && item.lens == .builds ? .builds : item.group
+    }
+
+    /// Archives cached items that have reached a state their folder's `auto_archive` names, once per state, and settles builds that pass again.
     func autoArchiveLensItems() {
         guard let services, !snapshot.lensRecords.isEmpty else { return }
         let me = LensIdentity(config: config)
-        for folder in config.sidebar.folders where folder.lens != nil && !folder.autoArchive.isEmpty {
+        let passes = snapshot.lensRecords.values.contains { $0.lens == .builds && $0.state == .passing && $0.autoArchived != .passing }
+        for folder in config.sidebar.folders where folder.lens != nil && (passes || !folder.autoArchive.isEmpty) {
             let labels = lensLabels(folder)
             guard !labels.isEmpty else { continue }
-            let rows = Conversation.buildLens(from: snapshot.messages, labels: labels, records: snapshot.lensRecords, me: me).items
+            let rows = Conversation.buildLens(from: snapshot.messages, labels: labels, records: snapshot.lensRecords, me: me, lens: folder.lens).items
+            settlePasses(rows.compactMap(\.lens).filter { $0.lens == .builds }, folder: folder, services: services)
+            guard !folder.autoArchive.isEmpty else { continue }
             let due = rows.compactMap(\.lens).filter { item in
-                guard let record = snapshot.lensRecords[item.key], folder.autoArchive.contains(record.effectiveState), record.autoArchived != record.effectiveState else { return false }
+                guard item.lens != .builds, let record = snapshot.lensRecords[item.key], folder.autoArchive.contains(record.effectiveState), record.autoArchived != record.effectiveState else { return false }
                 return !autoArchiving.contains(item.key) && !snapshot.messages.contains { $0.lensKey == item.key && $0.hasCode }
             }
             guard !due.isEmpty else { continue }
@@ -82,6 +96,38 @@ extension MailStore {
                 }
                 autoArchiving.subtract(due.map(\.key))
             }
+        }
+    }
+
+    /// A pass after failures marks the branch read and, with `auto_archive = ["passing"]`, archives the threads of the old runs; once per pass.
+    private func settlePasses(_ items: [LensItem], folder: AppConfig.Folder, services: MailServices) {
+        let due = items.filter { item in
+            guard let record = snapshot.lensRecords[item.key], record.state == .passing, record.autoArchived != .passing else { return false }
+            return !autoArchiving.contains(item.key)
+        }
+        guard !due.isEmpty else { return }
+        autoArchiving.formUnion(due.map(\.key))
+        let ids = lensLabelIDs(folder)
+        let archive = folder.autoArchive.contains(.passing)
+        let cache = services.cache
+        let passThreads = Dictionary(uniqueKeysWithValues: due.compactMap { item -> (String, String)? in
+            guard let pass = item.events.last(where: { $0.kind == .buildPassed }),
+                  let message = snapshot.messages.first(where: { $0.accountID == pass.accountID && $0.messageID == pass.messageID }) else { return nil }
+            return (item.key, "\(message.accountID)/\(message.threadID)")
+        })
+        let fixed = due.filter { $0.streak?.lastOther != nil }
+        let reading = fixed.filter(\.isUnread).flatMap { lensTargets($0) }
+        let old = archive ? fixed.flatMap { item in lensTargets(item).filter { "\($0.accountID)/\($0.threadID)" != passThreads[item.key] } } : []
+        Task {
+            do {
+                if !reading.isEmpty, let receipt = try await services.actions.enqueue(.markRead, targets: reading) { applyInMemory(receipt.effects) }
+                if !old.isEmpty, let receipt = try await services.actions.enqueue(.archiveOut(of: ids), targets: old) { applyInMemory(receipt.effects) }
+                for item in due { try cache.markAutoArchived(item.key, state: .passing) }
+                if !fixed.isEmpty { Log.sync.info("Settled \(fixed.count) builds that pass again") }
+            } catch {
+                Log.sync.error("Couldn't settle passing builds: \(error.localizedDescription, privacy: .public)")
+            }
+            autoArchiving.subtract(due.map(\.key))
         }
     }
 

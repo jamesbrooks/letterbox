@@ -459,7 +459,7 @@ private struct ListBar: View {
     }
 }
 
-/// A lens item's state above its emails: pill, repo and number, title, live review and build state, a timeline from the emails, and its actions.
+/// A lens item's state above its emails: pill, where it lives, title, live review and build state, a timeline from the emails, and its actions.
 private struct LensCard: View {
     @Environment(\.theme) private var theme
     let item: LensItem
@@ -470,7 +470,7 @@ private struct LensCard: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 LensPill(item: item)
-                Text("\(item.repo) #\(item.number)")
+                Text(place(item))
                     .font(.system(size: 12))
                     .foregroundStyle(theme.color(.secondaryText))
                     .textSelection(.enabled)
@@ -481,25 +481,30 @@ private struct LensCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(item.title)
+            Text(item.lens == .builds ? item.detailLine : item.title)
                 .font(.system(size: 15, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+            if item.lens == .jira {
+                Label(item.role == .assignee ? "Assigned to you" : item.assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" } ?? "Assignee not in the emails", systemImage: "person")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.secondaryText))
+            }
             if let live = item.live {
                 LiveDetails(live: live, state: item.state, provider: item.provider)
             }
-            if let notice = model?.mail.liveNotices[item.provider] {
+            if item.lens == .pullRequests, let notice = model?.mail.liveNotices[item.provider] {
                 Label(notice, systemImage: "info.circle")
                     .font(.system(size: 11))
                     .foregroundStyle(theme.color(.secondaryText))
             }
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(item.events.reversed(), id: \.messageID) { entry in
+                ForEach(item.timeline) { entry in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Circle()
                             .fill(entry.isUnread ? theme.color(.accent) : theme.color(.divider))
                             .frame(width: 6, height: 6)
-                        Text(entry.line)
+                        Text(entry.text)
                             .font(.system(size: 12, weight: entry.isUnread ? .semibold : .regular))
                         Spacer(minLength: 8)
                         Text(entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
@@ -518,7 +523,7 @@ private struct LensCard: View {
                 BannerButton(title: "Archive All", systemImage: "archivebox") {
                     model?.archive(item)
                 }
-                .help("Archive all \(item.emailCount) emails about this pull request")
+                .help("Archive all \(item.emailCount) emails about this \(item.noun)")
                 Spacer(minLength: 0)
             }
         }
@@ -526,8 +531,17 @@ private struct LensCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(theme.color(.searchField).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(item.stateTitle) pull request \(item.title)")
-        .task(id: item.key) { model?.mail.refreshLive(item) }
+        .accessibilityLabel("\(item.stateTitle) \(item.noun) \(item.heading)")
+        .task(id: item.key) { if item.lens == .pullRequests { model?.mail.refreshLive(item) } }
+    }
+
+    /// "team/repo #12", "team/repo · main on Bitbucket", "HB-12 · example.atlassian.net".
+    private func place(_ item: LensItem) -> String {
+        switch item.lens {
+        case .pullRequests: "\(item.repo) #\(item.number)"
+        case .builds: "\(item.repo) · \(item.branch ?? "") on \(item.provider.name)"
+        case .jira: "\(item.issue ?? "") · \(item.repo)"
+        }
     }
 }
 
@@ -640,15 +654,20 @@ struct LensPill: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .foregroundStyle(.white)
-            .background(Self.colour(item.state), in: Capsule())
+            .background(Self.colour(item), in: Capsule())
     }
 
     static func colour(_ state: LensState) -> Color {
         switch state {
-        case .open: Color(red: 0.12, green: 0.53, blue: 0.24)
-        case .merged: Color(red: 0.51, green: 0.31, blue: 0.84)
-        case .declined: Color(red: 0.75, green: 0.22, blue: 0.2)
+        case .open, .passing: Color(red: 0.12, green: 0.53, blue: 0.24)
+        case .merged, .done: Color(red: 0.51, green: 0.31, blue: 0.84)
+        case .declined, .failing: Color(red: 0.75, green: 0.22, blue: 0.2)
         }
+    }
+
+    /// Open Jira issues are blue, as in Jira, rather than an open pull request's green.
+    static func colour(_ item: LensItem) -> Color {
+        item.lens == .jira && item.state == .open ? Color(red: 0.0, green: 0.4, blue: 0.8) : colour(item.state)
     }
 }
 

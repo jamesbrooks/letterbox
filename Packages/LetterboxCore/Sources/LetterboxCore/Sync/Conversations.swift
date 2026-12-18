@@ -88,25 +88,27 @@ public struct Conversation: Identifiable, Hashable, Sendable {
             count: item.emailCount,
             isUnread: item.isUnread,
             isFlagged: messages.contains { $0.has("STARRED") },
-            sender: item.title,
+            sender: item.heading,
             firstUnreadMessageID: messages.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
             lens: item
         )
     }
 
     /// A lens folder's rows: an item per lens key, then the rest as ordinary threads.
-    /// `labels` are each account's label ids in the folder.
-    public static func buildLens(from messages: [CachedMessage], labels: [String: Set<String>], records: [String: LensItemRecord], me: LensIdentity, now: Date = .now) -> (items: [Conversation], others: [Conversation]) {
+    /// `labels` are each account's label ids in the folder; mail of lenses the folder's `lens` doesn't show lists as threads.
+    public static func buildLens(from messages: [CachedMessage], labels: [String: Set<String>], records: [String: LensItemRecord], me: LensIdentity, lens: LensKind? = nil, now: Date = .now) -> (items: [Conversation], others: [Conversation]) {
         let inFolder = messages.filter { message in
             guard let ids = labels[message.accountID], !message.has("TRASH"), !message.has("SPAM") else { return false }
             return message.labelIDs.contains(where: ids.contains)
         }
-        let lensMessages = inFolder.filter { $0.lensKey != nil }
+        let shown = lens?.shows
+        let isItem = { (message: CachedMessage) in message.lensKey != nil && (shown.map { kinds in message.lensEvent.map { kinds.contains($0.lens) } ?? false } ?? true) }
+        let lensMessages = inFolder.filter(isItem)
         let byKey = Dictionary(grouping: lensMessages, by: { $0.lensKey! })
         let items = LensItem.build(from: lensMessages, records: records, me: me, now: now).compactMap { item in
             byKey[item.key].map { lensRow(item, messages: $0) }
         }
-        let rest = inFolder.filter { $0.lensKey == nil }
+        let rest = inFolder.filter { !isItem($0) }
         let others = labels.sorted { $0.key < $1.key }.flatMap { accountID, ids in ids.sorted().flatMap { build(from: rest, labelID: $0, accountIDs: [accountID]) } }
         var seen = Set<String>()
         return (items, others.filter { seen.insert($0.id).inserted }.sorted { $0.date > $1.date })

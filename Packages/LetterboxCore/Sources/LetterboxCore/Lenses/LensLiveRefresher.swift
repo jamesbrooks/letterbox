@@ -78,6 +78,7 @@ public actor LensLiveRefresher {
         switch provider {
         case .bitbucket: bitbucket != nil
         case .github: github != nil
+        case .jira: false
         }
     }
 
@@ -103,6 +104,7 @@ public actor LensLiveRefresher {
             switch target.provider {
             case .bitbucket: live = try await bitbucket!.pullRequest(target, me: me, now: started)
             case .github: live = try await github!.pullRequest(target, now: started)
+            case .jira: return
             }
             try cache.setLive(live, for: target.key)
             setNotice(nil, for: target.provider)

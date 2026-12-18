@@ -350,6 +350,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v14-lens-live") { db in
             try addLensLive(db)
         }
+        migrator.registerMigration("v15-builds-and-jira") { db in
+            try addBuildsAndJira(db)
+        }
         return migrator
     }
 

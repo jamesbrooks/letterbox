@@ -147,11 +147,11 @@ struct LensItemTests {
         let messages = [
             bb(7, "Mia Torres", "added you as a reviewer on", id: "a", minutesAgo: 30, now: now),
             bb(7, "Tom Reid", "commented on", id: "b", minutesAgo: 20, now: now),
-            cached("p", thread: "pipe", subject: "[Bitbucket] Pipeline for main failed on 4f2c9a1 (harbourline/booking-api)", snippet: "Failed", from: "Bitbucket <\(bitbucket)>", minutesAgo: 10, now: now),
+            cached("p", thread: "pipe", subject: "[JIRA] (ABC-1) Tidy the footer", snippet: "Sam Lee added a new comment. Acme / ABC-1 Tidy the footer", from: "Sam Lee (Jira) <jira@acme-example.atlassian.net>", minutesAgo: 10, now: now),
             bb(8, "Pat Ng", "merged", id: "c", labels: ["Label_9", "TRASH"], minutesAgo: 5, now: now),
             bb(9, "Pat Ng", "merged", id: "d", labels: ["INBOX"], minutesAgo: 5, now: now),
         ]
-        let rows = Conversation.buildLens(from: messages, labels: ["work": ["Label_9"]], records: [:], me: me, now: now)
+        let rows = Conversation.buildLens(from: messages, labels: ["work": ["Label_9"]], records: [:], me: me, lens: .pullRequests, now: now)
         #expect(rows.items.map(\.id) == ["lens/bitbucket:harbourline/booking-api#7"])
         #expect(rows.items[0].count == 2)
         #expect(rows.items[0].message.messageID == "b")
@@ -288,7 +288,7 @@ struct LensStoreTests {
         store.selection = try #require(folder.selection(in: store.accounts))
         #expect(await waitUntil { store.listCount == 3 })
         #expect(store.lensFolder?.name == "Pull Requests")
-        #expect(store.sections.map(\.group) == [.needsYou, .waitingOnOthers, .otherMail])
+        #expect(store.sections.map(\.group) == [.needsYou, .waitingOnOthers, .builds])
         let item = try #require(store.sections.first?.rows.first?.conversation)
         #expect(item.id == "lens/bitbucket:harbourline/booking-api#482")
         #expect(item.count == 2)

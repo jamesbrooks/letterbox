@@ -28,7 +28,7 @@ extension MailCache {
         }
         try refreshLensItems(db, keys: keys)
         // Items already done before lenses existed are never swept up by auto-archive.
-        try db.execute(sql: "UPDATE lensItem SET autoArchived = state WHERE state != ?", arguments: [LensState.open.rawValue])
+        try db.execute(sql: "UPDATE lensItem SET autoArchived = state WHERE state IN (?, ?)", arguments: [LensState.merged.rawValue, LensState.declined.rawValue])
     }
 
     /// Refolds the items' stored state from their cached events, keeping what auto-archive has done.
@@ -39,7 +39,8 @@ extension MailCache {
             guard let fold = Lenses.fold(events), let newest = messages.last, let lens = events.last?.lens else { continue }
             try db.execute(sql: """
                 INSERT INTO lensItem(key, lens, state, title, updated) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(key) DO UPDATE SET state = excluded.state, title = excluded.title, updated = excluded.updated
+                ON CONFLICT(key) DO UPDATE SET state = excluded.state, title = excluded.title, updated = excluded.updated,
+                    autoArchived = CASE WHEN excluded.state = 'failing' THEN NULL ELSE lensItem.autoArchived END
                 """, arguments: [key, lens.rawValue, fold.state.rawValue, fold.title, newest.date])
         }
     }
@@ -65,6 +66,23 @@ extension MailCache {
 }
 
 extension MailCache {
+    /// Reads cached build and Jira mail that came in before their lenses, marking passing builds and done issues handled.
+    static func addBuildsAndJira(_ db: Database) throws {
+        let encoder = JSONEncoder()
+        var keys = Set<String>()
+        let rows = try Row.fetchAll(db, sql: "SELECT rowid, subject, snippet, fromAddress, labelIDs FROM message WHERE lensKey IS NULL AND (fromAddress LIKE '%bitbucket.org' OR fromAddress LIKE '%github.com' OR fromAddress LIKE '%atlassian.net')")
+        for row in rows {
+            let labels = (try? JSONDecoder().decode([String].self, from: Data((row["labelIDs"] as String? ?? "[]").utf8))) ?? []
+            guard let event = Lenses.event(subject: row["subject"], snippet: row["snippet"], fromAddress: row["fromAddress"], labelIDs: labels) else { continue }
+            let json = String(decoding: try encoder.encode(event), as: UTF8.self)
+            try db.execute(sql: "UPDATE message SET lensKey = ?, lensEvent = ? WHERE rowid = ?", arguments: [event.key, json, row["rowid"] as Int64])
+            keys.insert(event.key)
+        }
+        try refreshLensItems(db, keys: keys)
+        try db.execute(sql: "UPDATE lensItem SET autoArchived = state WHERE lens IN (?, ?) AND state IN (?, ?) AND autoArchived IS NULL",
+                       arguments: [LensKind.builds.rawValue, LensKind.jira.rawValue, LensState.passing.rawValue, LensState.done.rawValue])
+    }
+
     static func addLensLive(_ db: Database) throws {
         try db.alter(table: "lensItem") { t in
             t.add(column: "live", .jsonText)

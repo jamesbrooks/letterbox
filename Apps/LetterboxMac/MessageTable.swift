@@ -536,19 +536,19 @@ final class MessageCellView: NSTableCellView {
         needsLayout = true
     }
 
-    /// A lens item's row: title, `repo · N emails` with a state pill, and the latest event as the snippet.
+    /// A lens item's row: heading, its detail line with a state pill, and the latest event as the snippet.
     private func showLens(_ item: LensItem, conversation: Conversation, isSelected: Bool) {
-        sender.stringValue = item.title
+        sender.stringValue = item.heading
         subject.stringValue = item.detailLine
-        snippet.stringValue = item.latest.line
+        snippet.stringValue = item.snippetLine
         count.stringValue = ""
         copyValue = nil
         chip.isHidden = false
         chip.stringValue = item.stateTitle
         chip.textColor = .white
         chip.toolTip = nil
-        chip.layer?.backgroundColor = NSColor(LensPill.colour(item.state)).withAlphaComponent(isSelected ? 0.9 : 1).cgColor
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.title, item.stateTitle, item.detailLine, item.latest.line].compactMap { $0 }.joined(separator: ", "))
+        chip.layer?.backgroundColor = NSColor(LensPill.colour(item)).withAlphaComponent(isSelected ? 0.9 : 1).cgColor
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.heading, item.stateTitle, item.detailLine, item.snippetLine].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// Copies the row's code when the click lands on its chip.
