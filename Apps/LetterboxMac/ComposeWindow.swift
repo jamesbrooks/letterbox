@@ -220,7 +220,7 @@ struct ComposeView: View {
             FieldRow(label: "From:") {
                 Menu {
                     ForEach(Array(store.fromChoices.enumerated()), id: \.offset) { _, choice in
-                        Button("\(choice.from.formatted)  –  \(accountName(choice.accountID))") { store.setFrom(choice) }
+                        Button(choice.from.formatted) { store.setFrom(choice) }
                     }
                 } label: {
                     Text(store.draft.from.formatted)
@@ -231,10 +231,6 @@ struct ComposeView: View {
                 Spacer()
             }
         }
-    }
-
-    private func accountName(_ id: String) -> String {
-        session.store.accountName(id)
     }
 
     private var fallbackEditor: some View {
