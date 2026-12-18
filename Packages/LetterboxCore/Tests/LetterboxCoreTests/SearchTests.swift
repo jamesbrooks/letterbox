@@ -377,8 +377,7 @@ struct SearchStoreTests {
         #expect(await waitUntil { store.conversation(id: "personal/other") != nil })
         store.listSelection.select("personal/other")
         #expect(await waitUntil { server.message("other", in: "me@example.com")?.labelIDs.contains("UNREAD") == false })
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(store.conversation(id: "personal/other")?.isUnread == false)
+        #expect(await waitUntil { store.conversation(id: "personal/other")?.isUnread == false })
         #expect(store.listSelection.focus == "personal/other")
 
         await store.perform(.delete)
