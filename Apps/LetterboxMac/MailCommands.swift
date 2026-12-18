@@ -32,6 +32,23 @@ extension AppModel {
         run("Move") { await self.mail.move(to: label, accountID: accountID) }
     }
 
+    /// Leaves the message's list; a web-only list opens in the browser. Returns a problem to show, if any.
+    func unsubscribe(from message: CachedMessage) async -> String? {
+        do {
+            let outcome = try await mail.unsubscribe(from: message)
+            if case .openPage(let url, _) = outcome { NSWorkspace.shared.open(url) }
+            reader.didUnsubscribe(outcome.record)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Archives the cached Inbox conversations from a list, undoable like any archive.
+    func archiveList(_ listKey: String) {
+        register(Task { await self.mail.archiveList(listKey) }, name: "Archive")
+    }
+
     private func register(_ step: Task<ActionReceipt?, Never>, name: String, after: @escaping @MainActor (AppModel) -> Void = { _ in }) {
         guard let undoManager else { return }
         mail.registerUndo(step, name: name, with: undoManager) { [weak self] in

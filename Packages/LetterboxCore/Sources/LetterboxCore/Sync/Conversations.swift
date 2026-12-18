@@ -32,6 +32,10 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var sender: String
     /// The oldest unread message, captured before opening marks the thread read.
     public var firstUnreadMessageID: String?
+    /// The newest code in the thread, for the list's Copy chip.
+    public var code: String?
+    /// The newest sign-in link in the thread when there's no code.
+    public var signInLink: String?
 
     public var id: String { "\(accountID)/\(threadID)" }
     public var date: Date { message.date }
@@ -55,6 +59,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
             } else {
                 sender = newest.fromName.isEmpty ? "Unknown Sender" : newest.fromName
             }
+            let coded = messages.filter(\.hasCode).max { $0.date < $1.date }
             return Conversation(
                 accountID: key.accountID,
                 threadID: key.threadID,
@@ -63,7 +68,9 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 isUnread: messages.contains { $0.isUnread },
                 isFlagged: messages.contains { $0.has("STARRED") },
                 sender: sender,
-                firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID
+                firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
+                code: coded?.code,
+                signInLink: coded?.code == nil ? coded?.signInLink : nil
             )
         }
         .sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }

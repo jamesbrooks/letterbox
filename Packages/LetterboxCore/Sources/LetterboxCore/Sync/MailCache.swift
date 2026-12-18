@@ -19,8 +19,20 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var rfcMessageID: String?
     /// The message is `multipart/mixed`, which is how Gmail's metadata shows real attachments.
     public var hasAttachment = false
+    public var listUnsubscribe: String?
+    public var listUnsubscribePost: String?
+    public var listID: String?
+    /// A one-time code found in the subject, snippet or body, without spaces.
+    public var code: String?
+    /// The one sign-in link found in the body.
+    public var signInLink: String?
 
     public var id: String { "\(accountID)/\(messageID)" }
+    /// Mail with a code or sign-in link, which nothing should archive automatically.
+    public var hasCode: Bool { code != nil || signInLink != nil }
+    public var unsubscribe: ListUnsubscribe? { ListUnsubscribe(header: listUnsubscribe, post: listUnsubscribePost) }
+    /// The list this message belongs to for unsubscribing: its `List-Id`, else its sender.
+    public var listKey: String { ListUnsubscribe.key(listID: listID, fromAddress: fromAddress) }
     public var isUnread: Bool { labelIDs.contains("UNREAD") }
     public func has(_ label: String) -> Bool { labelIDs.contains(label) }
 
@@ -42,6 +54,12 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         rfcMessageID = headers?.header("Message-ID")
         let type = headers?.mimeType ?? headers?.header("Content-Type") ?? ""
         hasAttachment = type.lowercased().hasPrefix("multipart/mixed")
+        listUnsubscribe = headers?.header("List-Unsubscribe")
+        listUnsubscribePost = headers?.header("List-Unsubscribe-Post")
+        listID = headers?.header("List-Id")
+        if !labelIDs.contains("SENT") && !labelIDs.contains("DRAFT") {
+            code = CodeDetector.code(in: subject) ?? CodeDetector.code(in: snippet)
+        }
     }
 
     /// Decoded by hand, since the whole cache is re-read on every change and Codable decoding is slow.
@@ -60,6 +78,11 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         fromAddress = row["fromAddress"]
         rfcMessageID = row["rfcMessageID"]
         hasAttachment = row["hasAttachment"] ?? false
+        listUnsubscribe = row["listUnsubscribe"]
+        listUnsubscribePost = row["listUnsubscribePost"]
+        listID = row["listID"]
+        code = row["code"]
+        signInLink = row["signInLink"]
     }
 
     private static let decoder = JSONDecoder()
@@ -180,7 +203,7 @@ public final class MailCache: Sendable {
         URL.applicationSupportDirectory.appending(path: "Letterbox/cache.sqlite")
     }
 
-    private static var migrator: DatabaseMigrator {
+    static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.create(table: "syncState") { t in
@@ -283,6 +306,25 @@ public final class MailCache: Sendable {
         }
         migrator.registerMigration("v9-label-total") { db in
             try db.alter(table: "label") { t in t.add(column: "threadsTotal", .integer) }
+        }
+        migrator.registerMigration("v10-lists-and-codes") { db in
+            try db.alter(table: "message") { t in
+                t.add(column: "listUnsubscribe", .text)
+                t.add(column: "listUnsubscribePost", .text)
+                t.add(column: "listID", .text)
+                t.add(column: "code", .text)
+                t.add(column: "signInLink", .text)
+            }
+            try db.create(table: "unsubscribed") { t in
+                t.primaryKey("listKey", .text)
+                t.column("date", .datetime).notNull()
+                t.column("method", .text).notNull()
+            }
+            let rows = try Row.fetchAll(db, sql: "SELECT rowid, subject, snippet FROM message WHERE labelIDs NOT LIKE '%\"SENT\"%' AND labelIDs NOT LIKE '%\"DRAFT\"%'")
+            for row in rows {
+                guard let code = CodeDetector.code(in: row["subject"]) ?? CodeDetector.code(in: row["snippet"]) else { continue }
+                try db.execute(sql: "UPDATE message SET code = ? WHERE rowid = ?", arguments: [code, row["rowid"] as Int64])
+            }
         }
         return migrator
     }
@@ -462,7 +504,16 @@ public final class MailCache: Sendable {
             try ThreadRecord.deleteOne(db, key: ["accountID": accountID, "threadID": thread.id])
             return
         }
-        for message in messages { try CachedMessage(accountID: accountID, message: message).save(db) }
+        let found = try Row.fetchAll(db, sql: "SELECT messageID, code, signInLink FROM message WHERE accountID = ? AND threadID = ? AND (code IS NOT NULL OR signInLink IS NOT NULL)", arguments: [accountID, thread.id])
+        let earlier = Dictionary(found.map { ($0["messageID"] as String, (code: $0["code"] as String?, link: $0["signInLink"] as String?)) }, uniquingKeysWith: { a, _ in a })
+        for message in messages {
+            var cached = CachedMessage(accountID: accountID, message: message)
+            if let kept = earlier[message.id] {
+                cached.code = cached.code ?? kept.code
+                cached.signInLink = cached.signInLink ?? kept.link
+            }
+            try cached.save(db)
+        }
         try db.execute(sql: "INSERT INTO thread(accountID, threadID, historyID) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET historyID = excluded.historyID", arguments: [accountID, thread.id, thread.historyId])
     }
 

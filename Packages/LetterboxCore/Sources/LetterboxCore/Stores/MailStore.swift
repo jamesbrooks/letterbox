@@ -638,7 +638,7 @@ public final class MailStore {
         Task { await perform(.markRead, on: [conversation.id]) }
     }
 
-    private func applyInMemory(_ effects: [String: [MessageChange]]) {
+    func applyInMemory(_ effects: [String: [MessageChange]]) {
         if search?.applyToOlder(effects) == true { rebuildList() }
         let accountIDs = Set(liveLabels.map(\.accountID))
         let changes = effects.filter { accountIDs.contains($0.key) }.flatMap { accountID, changes in changes.map { ("\(accountID)/\($0.messageID)", $0) } }
@@ -1231,7 +1231,9 @@ extension MailStore {
 
     func notifyArrivals(_ service: AccountService) async {
         let arrivals = await service.engine.takeArrivals()
-        guard !arrivals.isEmpty, let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
+        guard !arrivals.isEmpty else { return }
+        await detectCodes(arrivals, accountID: service.accountID, cache: service.engine.cache)
+        guard let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
         let fresh = arrivals.filter { !notifiedIDs.contains("\(account.id)/\($0)") }
         guard !fresh.isEmpty else { return }
         let cache = service.engine.cache

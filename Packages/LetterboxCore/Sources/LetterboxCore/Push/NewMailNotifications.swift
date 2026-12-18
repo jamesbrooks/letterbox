@@ -8,6 +8,21 @@ public struct MailNotification: Equatable, Sendable {
     public var body: String
     public var accountID: String?
     public var threadID: String?
+    /// A code the notification's Copy action copies.
+    public var code: String?
+    /// A sign-in link to copy when there's no code.
+    public var signInLink: String?
+
+    public init(id: String, title: String, subtitle: String, body: String, accountID: String?, threadID: String?, code: String? = nil, signInLink: String? = nil) {
+        self.id = id
+        self.title = title
+        self.subtitle = subtitle
+        self.body = body
+        self.accountID = accountID
+        self.threadID = threadID
+        self.code = code
+        self.signInLink = signInLink
+    }
 
     /// The list row a click on this notification selects, if it's about one conversation.
     public var conversationID: String? {
@@ -32,6 +47,11 @@ public enum NewMailNotifications {
     public static func plan(_ messages: [CachedMessage], accountNames: [String: String] = [:]) -> [MailNotification] {
         guard !messages.isEmpty else { return [] }
         if messages.count > burstLimit {
+            let coded = messages.filter(\.hasCode)
+            if !coded.isEmpty {
+                // Codes keep their own alert, so their Copy action survives a burst.
+                return coded.map(single) + plan(messages.filter { !$0.hasCode }, accountNames: accountNames)
+            }
             var senders: [String] = []
             for message in messages where !senders.contains(sender(message)) { senders.append(sender(message)) }
             let shown = senders.prefix(3).joined(separator: ", ")
@@ -46,16 +66,20 @@ public enum NewMailNotifications {
                 threadID: nil
             )]
         }
-        return messages.map { message in
-            MailNotification(
-                id: message.id,
-                title: sender(message),
-                subtitle: message.subject.isEmpty ? "(No Subject)" : message.subject,
-                body: message.snippet,
-                accountID: message.accountID,
-                threadID: message.threadID
-            )
-        }
+        return messages.map(single)
+    }
+
+    static func single(_ message: CachedMessage) -> MailNotification {
+        MailNotification(
+            id: message.id,
+            title: sender(message),
+            subtitle: message.subject.isEmpty ? "(No Subject)" : message.subject,
+            body: message.snippet,
+            accountID: message.accountID,
+            threadID: message.threadID,
+            code: message.code,
+            signInLink: message.code == nil ? message.signInLink : nil
+        )
     }
 
     static func sender(_ message: CachedMessage) -> String {

@@ -28,6 +28,8 @@ public final class ReaderStore {
     public private(set) var details: [String: MessageDetails] = [:]
     /// Last measured body heights, so a card without a web view keeps its size.
     public private(set) var heights: [String: Double] = [:]
+    /// Lists left in this session, by list key; kept across threads so later mail from them says so at once.
+    public private(set) var unsubscribedNow: [String: UnsubscribeRecord] = [:]
 
     @ObservationIgnored private let loader: BodyLoader?
     @ObservationIgnored private var threadTask: Task<Void, Never>?
@@ -160,6 +162,22 @@ public final class ReaderStore {
             if let body = state.loaded { self.recentBodies.set(RecentBody(palette: palette, body: body), for: message.messageID, now: self.now()) }
             self.logIfReady()
         }
+    }
+
+    /// The unsubscribe and code bars for a card: from its loaded body when there is one, else from the cached row.
+    public func banners(for message: CachedMessage) -> MessageBanners {
+        var banners = bodies[message.messageID]?.loaded?.banners ?? MessageBanners(message: message)
+        if let record = unsubscribedNow[banners.listKey] { banners.unsubscribed = record }
+        return banners
+    }
+
+    /// Whether the list was left in this session, rather than on an earlier day.
+    public func unsubscribedThisSession(_ listKey: String) -> Bool {
+        unsubscribedNow[listKey] != nil
+    }
+
+    public func didUnsubscribe(_ record: UnsubscribeRecord) {
+        unsubscribedNow[record.listKey] = record
     }
 
     /// The fit zoom last measured for a card, so a fresh web view can start at it.

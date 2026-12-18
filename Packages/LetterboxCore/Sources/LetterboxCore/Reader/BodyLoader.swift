@@ -32,6 +32,31 @@ public struct LoadedBody: Sendable, Equatable {
     public var rendered: RenderedBody
     public var attachments: [AttachmentInfo]
     public var remoteAllowed: Bool
+    /// The unsubscribe and code bars, from the row as it is after the body was fetched.
+    public var banners = MessageBanners()
+}
+
+/// What the reader's bars above a message body show.
+public struct MessageBanners: Sendable, Equatable {
+    public var unsubscribe: ListUnsubscribe?
+    public var listKey = ""
+    public var listName = ""
+    public var unsubscribed: UnsubscribeRecord?
+    public var code: String?
+    public var signInLink: URL?
+
+    public init() {}
+
+    public init(message: CachedMessage, unsubscribed: UnsubscribeRecord? = nil) {
+        unsubscribe = message.unsubscribe
+        listKey = message.listKey
+        listName = ListUnsubscribe.name(listID: message.listID, from: message.from)
+        self.unsubscribed = unsubscribed
+        code = message.code
+        signInLink = message.signInLink.flatMap(URL.init(string:))
+    }
+
+    public var isEmpty: Bool { unsubscribe == nil && code == nil && signInLink == nil }
 }
 
 /// Fetches, caches and renders bodies; every call runs off the main actor.
@@ -64,7 +89,15 @@ public struct BodyLoader: Sendable {
         let body = try await cachedOrFetched(message)
         let allowed = try loadsRemoteImages() || cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))
         let rendered = BodyRenderer.render(html: body.html, text: body.text, inlineImages: body.inlineImages, allowRemote: allowed, palette: palette)
-        return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed)
+        let current = try cache.message(message.messageID, accountID: message.accountID) ?? message
+        let unsubscribed = current.unsubscribe == nil ? nil : try cache.unsubscribe(listKey: current.listKey)
+        return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed, banners: MessageBanners(message: current, unsubscribed: unsubscribed))
+    }
+
+    /// Fetches and caches the body of mail that looks like it carries a code, so the code is found before the notification goes out.
+    @concurrent public func detectCode(in message: CachedMessage) async throws {
+        guard !message.hasCode, CodeDetector.isLikely(subject: message.subject) else { return }
+        _ = try await cachedOrFetched(message)
     }
 
     @concurrent public func allowImages(_ allowance: ImageAllowance, for message: CachedMessage) async throws {
@@ -121,7 +154,18 @@ public struct BodyLoader: Sendable {
         }
         let body = CachedBody(accountID: message.accountID, messageID: message.messageID, html: content.html, text: content.text, attachments: content.attachments, inlineImages: inline, lastAccess: .now)
         try cache.storeBody(body, limitBytes: limitBytes())
+        try cache.apply(Self.findings(full, message: message, html: content.html, text: content.text), messageID: message.messageID, accountID: message.accountID)
         return body
+    }
+
+    /// List headers from the full message, and for likely mail without a code yet, a code or sign-in link from the body.
+    static func findings(_ full: GmailMessage, message: CachedMessage, html: String?, text: String?) -> FullMessageFindings {
+        let headers = full.payload
+        var findings = FullMessageFindings(listUnsubscribe: headers?.header("List-Unsubscribe"), listUnsubscribePost: headers?.header("List-Unsubscribe-Post"), listID: headers?.header("List-Id"))
+        guard !message.hasCode, !message.has("SENT"), !message.has("DRAFT"), CodeDetector.isLikely(subject: message.subject) else { return findings }
+        findings.code = CodeDetector.code(in: CodeDetector.text(html: html, text: text))
+        if findings.code == nil { findings.signInLink = CodeDetector.signInLink(html: html, text: text) }
+        return findings
     }
 
     /// Downloads an attachment into a temporary folder and returns its file URL.

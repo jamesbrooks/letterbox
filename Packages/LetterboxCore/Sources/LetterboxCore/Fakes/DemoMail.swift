@@ -36,8 +36,16 @@ public enum DemoMail {
             smtp: RecordingSMTPTransport(ownedDomains: Set(accounts.flatMap { $0.identities.flatMap { [$0.catchAllDomain, $0.address.split(separator: "@").last.map(String.init)].compactMap { $0?.lowercased() } } })),
             passwords: MemorySMTPPasswordStore(),
             isDemo: true,
-            simulateNewMail: { arrivals.deliver() }
+            simulateNewMail: { arrivals.deliver() },
+            webTransport: AcceptingTransport()
         )
+    }
+
+    /// Answers every one-click unsubscribe with 200, so demo mode never reaches the network.
+    struct AcceptingTransport: HTTPTransport {
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            (Data(), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        }
     }
 
     /// Delivers made-up new mail to the fake server, which pushes a notice like Gmail does.
@@ -123,6 +131,18 @@ public enum DemoMail {
             <p class="MsoNormal"><span style="color:#7f7f7f">Pat Ellis | Secretary</span></p></div></body></html>
             """)
             add("club", labels: ["INBOX"], from: "Kendo Club <committee@kendoclub.example>", subject: "Last training of the year and the 2027 calendar", minutesAgo: 300, text: "The last training for the year is Sunday 20 December. We start again on 11 January; the full 2027 calendar is attached.", attachments: [FakeGmailServer.Attachment(filename: "calendar-2027.pdf", mimeType: "application/pdf", data: Data("%PDF-1.4\n%calendar\n".utf8))])
+            add("otp", labels: ["INBOX", "UNREAD"], from: "Northwind <no-reply@northwind.example>", subject: "Your Northwind sign-in code", minutesAgo: 3, html: "<p>Hi James,</p><p>Your verification code is</p><h1 style=\"letter-spacing:4px\">482 913</h1><p>It expires in 10 minutes. If you didn't try to sign in, you can ignore this email.</p>")
+            add("digest", labels: ["INBOX", "UNREAD"], from: "Garden Weekly <digest@gardenweekly.example>", subject: "What to plant in December", minutesAgo: 400, html: "<p>Tomatoes, basil and beans all go in now.</p><p><a href=\"https://gardenweekly.example/dec\">Read the full guide</a></p>")
+            list[list.count - 1].headers = [
+                GmailHeader(name: "List-Unsubscribe", value: "<mailto:leave@gardenweekly.example?subject=unsubscribe>, <https://gardenweekly.example/unsubscribe/demo>"),
+                GmailHeader(name: "List-Unsubscribe-Post", value: "List-Unsubscribe=One-Click"),
+                GmailHeader(name: "List-Id", value: "Garden Weekly <weekly.gardenweekly.example>"),
+            ]
+            add("digest-old", labels: ["INBOX"], from: "Garden Weekly <digest@gardenweekly.example>", subject: "November in the garden", minutesAgo: 20 * day, html: "<p>Mulch before the heat arrives.</p>")
+            list[list.count - 1].headers = [
+                GmailHeader(name: "List-Unsubscribe", value: "<mailto:leave@gardenweekly.example?subject=unsubscribe>"),
+                GmailHeader(name: "List-Id", value: "Garden Weekly <weekly.gardenweekly.example>"),
+            ]
             let lines = ["Measured the bench again; it's 2.4 m, not 2.6.", "Tiles arrived but two boxes are the wrong grey.", "Can you check the quote from the plumber?",
                          "Sparky is booked for Tuesday morning.", "I think we keep the old window and just reseal it.", "Paint samples are on the fence, have a look tonight.",
                          "Bin hire is $310 for a week; worth it?", "Found the receipt for the oven, it's still under warranty."]

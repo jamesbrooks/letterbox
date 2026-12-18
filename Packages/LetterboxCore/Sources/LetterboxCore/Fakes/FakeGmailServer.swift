@@ -22,6 +22,8 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         public var bcc = ""
         public var inReplyTo: String?
         public var references: String?
+        /// Any other headers, such as `List-Unsubscribe`.
+        public var headers: [GmailHeader] = []
         /// The raw message as uploaded through send, insert or drafts.
         public var raw: Data?
 
@@ -644,6 +646,7 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         if let replyTo = message.replyTo { headers.append(GmailHeader(name: "Reply-To", value: replyTo)) }
         if let inReplyTo = message.inReplyTo { headers.append(GmailHeader(name: "In-Reply-To", value: inReplyTo)) }
         if let references = message.references { headers.append(GmailHeader(name: "References", value: references)) }
+        headers += message.headers
         if format == "metadata" {
             let type = message.attachments.contains { $0.contentID == nil } ? "multipart/mixed" : message.html != nil ? "multipart/alternative" : "text/plain"
             result.payload = GmailPart(mimeType: type, headers: headers)

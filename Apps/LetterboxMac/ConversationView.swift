@@ -173,6 +173,15 @@ private struct MessageCard: View {
                 DraftBar { model?.editDraft(message) }
                     .padding(.top, 12)
             }
+            let banners = reader.banners(for: message)
+            if banners.code != nil || banners.signInLink != nil {
+                CodeBar(banners: banners)
+                    .padding(.top, 12)
+            }
+            if banners.unsubscribe != nil {
+                ListBar(message: message, banners: banners, reader: reader, model: model)
+                    .padding(.top, 12)
+            }
             let body = reader.bodies[message.messageID]
             if body?.loaded?.rendered.blockedRemoteContent == true {
                 RemoteImagesBar(reader: reader, message: message)
@@ -377,6 +386,153 @@ private struct Avatar: View {
     private var initials: String {
         let words = name.filter { $0.isLetter || $0 == " " }.split(separator: " ").prefix(2)
         return words.compactMap(\.first).map(String.init).joined().uppercased()
+    }
+}
+
+/// Mail's mailing list banner: unsubscribe, then offer to archive the rest of the list.
+private struct ListBar: View {
+    @Environment(\.theme) private var theme
+    let message: CachedMessage
+    let banners: MessageBanners
+    let reader: ReaderStore
+    let model: AppModel?
+    @State private var confirming = false
+    @State private var working = false
+    @State private var problem: String?
+
+    var body: some View {
+        BannerBar {
+            Image(systemName: "envelope.badge")
+                .foregroundStyle(theme.color(.secondaryText))
+            Text(problem ?? status)
+                .foregroundStyle(problem == nil ? theme.color(.secondaryText) : Metrics.flag)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+            if working {
+                ProgressView().controlSize(.small)
+            } else if justLeft {
+                let count = model?.mail.listConversations(banners.listKey).count ?? 0
+                if count > 0 {
+                    BannerButton(title: count == 1 ? "Archive 1 Message" : "Archive \(count) Messages", systemImage: "archivebox") {
+                        model?.archiveList(banners.listKey)
+                    }
+                    .help("Archive the conversations from \(banners.listName) in your Inbox")
+                }
+            } else {
+                BannerButton(title: "Unsubscribe", systemImage: nil) {
+                    if banners.unsubscribe?.needsConfirmation == true { confirming = true } else { run() }
+                }
+            }
+        }
+        .confirmationDialog("Unsubscribe from \(banners.listName)?", isPresented: $confirming) {
+            Button("Unsubscribe") { run() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(confirmation)
+        }
+    }
+
+    private var justLeft: Bool { reader.unsubscribedThisSession(banners.listKey) }
+
+    private var status: String {
+        guard let record = banners.unsubscribed else { return "This message is from a mailing list." }
+        if justLeft { return record.method == .web ? "Opened the unsubscribe page." : "Unsubscribed." }
+        return "You unsubscribed on \(record.date.formatted(.dateTime.day().month(.abbreviated)))."
+    }
+
+    private var confirmation: String {
+        if case .mail(let mail) = banners.unsubscribe?.method {
+            return "Letterbox will send an unsubscribe message to \(mail.to.joined(separator: ", "))."
+        }
+        return "Letterbox will ask the list to stop sending you mail."
+    }
+
+    private func run() {
+        working = true
+        problem = nil
+        Task {
+            problem = await model?.unsubscribe(from: message)
+            working = false
+        }
+    }
+}
+
+/// A code or sign-in link found in the message, ready to copy.
+private struct CodeBar: View {
+    @Environment(\.theme) private var theme
+    let banners: MessageBanners
+    @State private var copied = false
+
+    var body: some View {
+        BannerBar {
+            Image(systemName: banners.code == nil ? "link" : "key")
+                .foregroundStyle(theme.color(.secondaryText))
+            if let code = banners.code {
+                Text("Code")
+                    .foregroundStyle(theme.color(.secondaryText))
+                Text(CodeDetector.display(code))
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .textSelection(.enabled)
+            } else {
+                Text("Sign-in link")
+                    .foregroundStyle(theme.color(.secondaryText))
+            }
+            Spacer(minLength: 0)
+            BannerButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                Pasteboard.copy(banners.code ?? banners.signInLink?.absoluteString ?? "")
+                copied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    copied = false
+                }
+            }
+            .help(banners.code == nil ? "Copy the sign-in link" : "Copy the code")
+            if banners.code == nil, let link = banners.signInLink {
+                BannerButton(title: "Open", systemImage: "safari") { NSWorkspace.shared.open(link) }
+                    .help(link.absoluteString)
+            }
+        }
+    }
+}
+
+/// The rounded strip the draft, list and code bars share.
+private struct BannerBar<Content: View>: View {
+    @Environment(\.theme) private var theme
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 8) { content }
+            .font(.system(size: 12))
+            .padding(.horizontal, 12)
+            .frame(minHeight: 34)
+            .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 7))
+    }
+}
+
+private struct BannerButton: View {
+    @Environment(\.theme) private var theme
+    let title: String
+    let systemImage: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+enum Pasteboard {
+    static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 
