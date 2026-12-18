@@ -77,6 +77,9 @@ final class AppModel {
     /// The window is too narrow for the sidebar, so it's hidden though the person hasn't hidden it.
     var sidebarCrowded = false
     @ObservationIgnored weak var mainWindow: NSWindow?
+    /// The main window has been out of sight for a while, so the reader has given up its web views.
+    private(set) var readerParked = false
+    @ObservationIgnored private var parkTask: Task<Void, Never>?
     /// Bumped to move keyboard focus to the message list.
     var listFocusRequest = ListFocusRequest()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -126,11 +129,35 @@ final class AppModel {
         observers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.mail.dayChanged() }
         })
+        observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let window = self.mainWindow else { return }
+                self.mainWindowVisibilityChanged(window.occlusionState.contains(.visible))
+            }
+        })
         pathMonitor.pathUpdateHandler = { @Sendable [weak self] path in
             let available = path.status == .satisfied
             Task { @MainActor in self?.mail.setNetworkAvailable(available) }
         }
         pathMonitor.start(queue: .global(qos: .utility))
+    }
+
+    private func mainWindowVisibilityChanged(_ visible: Bool) {
+        if visible {
+            parkTask?.cancel()
+            parkTask = nil
+            guard readerParked else { return }
+            ReaderWebViewPool.shared.unpark()
+            readerParked = false
+        } else if parkTask == nil, !readerParked {
+            parkTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(300))
+                guard let self, !Task.isCancelled else { return }
+                parkTask = nil
+                ReaderWebViewPool.shared.park()
+                readerParked = true
+            }
+        }
     }
 
     func focusList(selectingFirst: Bool) {

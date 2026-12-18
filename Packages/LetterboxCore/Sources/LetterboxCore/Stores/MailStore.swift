@@ -256,10 +256,14 @@ public final class MailStore {
             do {
                 for try await snapshot in observation.values(in: services.cache.writer) {
                     guard let self else { return }
+                    let started = ContinuousClock.now
                     self.snapshot = snapshot
                     self.hasLoadedCache = true
                     self.rebuildList()
                     if self.search != nil { self.runLocalSearch() }
+                    let elapsed = (ContinuousClock.now - started).components
+                    let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+                    Log.sync.notice("Snapshot reloaded: \(snapshot.messageCount) messages, list rebuilt in \(ms) ms")
                 }
             } catch {
                 Log.sync.error("Cache observation stopped: \(error.localizedDescription, privacy: .public)")

@@ -44,6 +44,31 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         hasAttachment = type.lowercased().hasPrefix("multipart/mixed")
     }
 
+    /// Decoded by hand, since the whole cache is re-read on every change and Codable decoding is slow.
+    public init(row: Row) throws {
+        accountID = row["accountID"]
+        messageID = row["messageID"]
+        threadID = row["threadID"]
+        labelIDs = try Self.json(row["labelIDs"]) ?? []
+        date = row["date"]
+        from = try Self.json(row["from"])
+        to = try Self.json(row["to"]) ?? []
+        cc = try Self.json(row["cc"]) ?? []
+        subject = row["subject"]
+        snippet = row["snippet"]
+        fromName = row["fromName"]
+        fromAddress = row["fromAddress"]
+        rfcMessageID = row["rfcMessageID"]
+        hasAttachment = row["hasAttachment"] ?? false
+    }
+
+    private static let decoder = JSONDecoder()
+
+    private static func json<T: Decodable>(_ text: String?) throws -> T? {
+        guard let text else { return nil }
+        return try decoder.decode(T.self, from: Data(text.utf8))
+    }
+
     static func unescape(_ snippet: String) -> String {
         guard snippet.contains("&") else { return snippet }
         return snippet

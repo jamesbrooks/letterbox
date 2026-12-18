@@ -140,6 +140,7 @@ struct ConversationView: View {
 
     /// Cards that hold a web view: those on screen plus one either side, so scrolling never meets an empty card.
     private var live: Set<String> {
+        if model?.readerParked == true { return [] }
         let request = reader.scrollRequest.map(\.messageID).flatMap { contains($0) ? $0 : nil }
         return ConversationLayout.live(ids: reader.messages.map(\.messageID), visible: visible, target: request ?? reader.focusedID)
     }
@@ -444,6 +445,18 @@ final class ReaderWebViewPool {
     private let maxIdle = 1
     private var recent = ReuseShelf<ReaderWebView.Page, ReaderWebView>(limit: 2, lifetime: 90)
     private var trimTask: Task<Void, Never>?
+    private var parked = false
+
+    /// Drops every spare view so its content process exits; views given back while parked are dropped too.
+    func park() {
+        parked = true
+        trimTask?.cancel()
+        trimTask = nil
+        idle.removeAll()
+        while let view = recent.takeOldest() { view.stopLoading() }
+    }
+
+    func unpark() { parked = false }
 
     private lazy var configuration: WKWebViewConfiguration = {
         let configuration = WKWebViewConfiguration()
@@ -471,6 +484,10 @@ final class ReaderWebViewPool {
         view.onWidthChange = nil
         view.onImage = nil
         view.removeFromSuperview()
+        if parked {
+            view.stopLoading()
+            return
+        }
         if let page = view.page {
             recycle(recent.put(view, for: page, now: .now))
             scheduleTrim()
