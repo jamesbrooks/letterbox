@@ -26,6 +26,8 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         public var headers: [GmailHeader] = []
         /// The raw message as uploaded through send, insert or drafts.
         public var raw: Data?
+        /// A `text/calendar` part beside the text and HTML, as calendar invites carry.
+        public var calendar: String?
 
         public init(id: String, threadID: String? = nil, labelIDs: [String] = ["INBOX"], from: String = "Sender <sender@example.com>", to: String = "me@example.com", cc: String = "", subject: String = "Subject", date: Date = .now, html: String? = nil, text: String? = "Hello", attachments: [Attachment] = []) {
             self.id = id
@@ -658,6 +660,9 @@ public final class FakeGmailServer: HTTPTransport, @unchecked Sendable {
         }
         if let html = message.html {
             alternatives.append(GmailPart(partId: "0.1", mimeType: "text/html", headers: [GmailHeader(name: "Content-Type", value: "text/html; charset=\"utf-8\"")], body: GmailBody(size: html.utf8.count, data: Data(html.utf8).base64URLEncoded)))
+        }
+        if let calendar = message.calendar {
+            alternatives.append(GmailPart(partId: "0.2", mimeType: "text/calendar", headers: [GmailHeader(name: "Content-Type", value: "text/calendar; charset=\"utf-8\"; method=REQUEST")], body: GmailBody(size: calendar.utf8.count, data: Data(calendar.utf8).base64URLEncoded)))
         }
         var parts = [GmailPart(partId: "0", mimeType: "multipart/alternative", parts: alternatives)]
         for (index, attachment) in message.attachments.enumerated() {

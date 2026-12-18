@@ -5,12 +5,14 @@ public enum LensKind: String, CaseIterable, Codable, Sendable {
     case pullRequests = "pull-requests"
     case builds
     case jira
+    case orders
 
     var lens: any Lens {
         switch self {
         case .pullRequests: PullRequestLens()
         case .builds: BuildLens()
         case .jira: JiraLens()
+        case .orders: OrderLens()
         }
     }
 
@@ -20,6 +22,7 @@ public enum LensKind: String, CaseIterable, Codable, Sendable {
         case .pullRequests: ["merged": .merged, "declined": .declined, "closed": .declined, "passing": .passing]
         case .builds: ["passing": .passing]
         case .jira: ["done": .done]
+        case .orders: ["delivered": .delivered, "cancelled": .cancelled, "canceled": .cancelled]
         }
     }
 
@@ -29,6 +32,7 @@ public enum LensKind: String, CaseIterable, Codable, Sendable {
         case .pullRequests: [.pullRequests, .builds]
         case .builds: [.builds]
         case .jira: [.jira]
+        case .orders: [.orders]
         }
     }
 }
@@ -36,19 +40,21 @@ public enum LensKind: String, CaseIterable, Codable, Sendable {
 /// Where an item stands, folded from its events (and in L3 from live state).
 public enum LensState: String, Codable, Sendable, CaseIterable {
     case open, merged, declined, failing, passing, done
+    case ordered, shipped, outForDelivery, delivered, cancelled
 
-    public var isDone: Bool { self == .merged || self == .declined || self == .done }
+    public var isDone: Bool { [.merged, .declined, .done, .delivered, .cancelled].contains(self) }
 }
 
 /// What the service behind an item is.
 public enum LensProvider: String, Codable, Sendable {
-    case bitbucket, github, jira
+    case bitbucket, github, jira, shop
 
     public var name: String {
         switch self {
         case .bitbucket: "Bitbucket"
         case .github: "GitHub"
         case .jira: "Jira"
+        case .shop: "Shop"
         }
     }
 }
@@ -59,6 +65,7 @@ public struct LensEvent: Codable, Sendable, Hashable {
         case opened, reviewRequested, commented, approved, unapproved, changesRequested, updated, merged, declined, reopened, other
         case buildFailed, buildPassed, buildStopped
         case created, statusChanged, assigned, mentioned, resolved
+        case ordered, shipped, outForDelivery, delivered, cancelled, refunded
     }
 
     public var lens: LensKind
@@ -78,9 +85,11 @@ public struct LensEvent: Codable, Sendable, Hashable {
     public var fromStatus: String?
     public var toStatus: String?
     public var assignee: String?
+    /// For an order: merchant, number, items, arrival and links.
+    public var order: OrderInfo?
 
     public init(lens: LensKind = .pullRequests, kind: Kind, provider: LensProvider, repo: String, number: Int, title: String, mine: Bool = false,
-                branch: String? = nil, commit: String? = nil, workflow: String? = nil, issue: String? = nil, fromStatus: String? = nil, toStatus: String? = nil, assignee: String? = nil) {
+                branch: String? = nil, commit: String? = nil, workflow: String? = nil, issue: String? = nil, fromStatus: String? = nil, toStatus: String? = nil, assignee: String? = nil, order: OrderInfo? = nil) {
         self.lens = lens
         self.kind = kind
         self.provider = provider
@@ -95,6 +104,7 @@ public struct LensEvent: Codable, Sendable, Hashable {
         self.fromStatus = fromStatus
         self.toStatus = toStatus
         self.assignee = assignee
+        self.order = order
     }
 
     /// The item's stable key, such as `bitbucket:team/repo#482`.
@@ -106,9 +116,17 @@ public protocol Lens: Sendable {
     var kind: LensKind { get }
     /// Subject, snippet and sender only; no body and no network.
     func event(subject: String, snippet: String, fromAddress: String) -> LensEvent?
+    /// The sender's display name too, for lenses that show it.
+    func event(subject: String, snippet: String, fromAddress: String, fromName: String) -> LensEvent?
     func key(for event: LensEvent) -> String
     /// Events oldest first.
     func fold(_ events: [LensEvent]) -> LensFold
+}
+
+extension Lens {
+    public func event(subject: String, snippet: String, fromAddress: String, fromName: String) -> LensEvent? {
+        event(subject: subject, snippet: snippet, fromAddress: fromAddress)
+    }
 }
 
 public struct LensFold: Sendable, Equatable {
@@ -119,13 +137,13 @@ public struct LensFold: Sendable, Equatable {
 public enum Lenses {
     /// The event a message carries for any lens, or nil; sent mail and drafts carry none.
     public static func event(for message: CachedMessage) -> LensEvent? {
-        event(subject: message.subject, snippet: message.snippet, fromAddress: message.fromAddress, labelIDs: message.labelIDs)
+        event(subject: message.subject, snippet: message.snippet, fromAddress: message.fromAddress, fromName: message.fromName, labelIDs: message.labelIDs)
     }
 
-    static func event(subject: String, snippet: String, fromAddress: String, labelIDs: [String]) -> LensEvent? {
+    static func event(subject: String, snippet: String, fromAddress: String, fromName: String = "", labelIDs: [String]) -> LensEvent? {
         guard !labelIDs.contains("SENT"), !labelIDs.contains("DRAFT") else { return nil }
         for kind in LensKind.allCases {
-            if let event = kind.lens.event(subject: subject, snippet: snippet, fromAddress: fromAddress) { return event }
+            if let event = kind.lens.event(subject: subject, snippet: snippet, fromAddress: fromAddress, fromName: fromName) { return event }
         }
         return nil
     }

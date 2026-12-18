@@ -67,6 +67,8 @@ public struct LensItem: Sendable, Hashable, Identifiable {
                 }
             case .jira?:
                 return "\(who) \(jiraVerb)"
+            case .orders?:
+                return Self.orderLine(kind)
             default:
                 return "\(who) \(Self.verb(kind))"
             }
@@ -90,6 +92,18 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             case .resolved: return "resolved it"
             case .reopened: return "reopened it"
             default: return "updated it"
+            }
+        }
+
+        static func orderLine(_ kind: LensEvent.Kind) -> String {
+            switch kind {
+            case .ordered: "Order confirmed"
+            case .shipped: "Shipped"
+            case .outForDelivery: "Out for delivery"
+            case .delivered: "Delivered"
+            case .cancelled: "Cancelled"
+            case .refunded: "Refunded"
+            default: "Order update"
             }
         }
 
@@ -150,6 +164,10 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var status: String?
     public var assignee: String?
     public var streak: BuildStreak?
+    /// An order's merchant, number, items, arrival and links across its emails.
+    public var order: OrderInfo?
+    /// When an order's delivered email came.
+    public var deliveredOn: Date?
 
     public var id: String { key }
     public var emailCount: Int { events.count }
@@ -163,6 +181,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         case .pullRequests: title
         case .builds: "\(repo) · \(branch ?? title)"
         case .jira: [issue, title.isEmpty ? nil : title].compactMap { $0 }.joined(separator: " ")
+        case .orders: order?.merchant ?? repo
         }
     }
 
@@ -174,6 +193,11 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         case .failing: "Failed"
         case .passing: "Passed"
         case .done: jiraStatus ?? "Done"
+        case .ordered: "Ordered"
+        case .shipped: "Shipped"
+        case .outForDelivery: "Out for delivery"
+        case .delivered: "Delivered"
+        case .cancelled: events.last { OrderLens.state(for: $0.kind) != nil }?.kind == .refunded ? "Refunded" : "Cancelled"
         }
     }
 
@@ -194,6 +218,8 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         case .jira:
             let who = role == .assignee ? "Assigned to you" : assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" }
             return [who, emails].compactMap { $0 }.joined(separator: " · ")
+        case .orders:
+            return order?.summary ?? emails
         case .pullRequests:
             let base = "\(repo) · \(emails)"
             guard let summary = live?.summary, !summary.isEmpty else { return base }
@@ -202,11 +228,25 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     }
 
     /// The row's snippet: the latest event, or for Jira the latest status change.
-    public var snippetLine: String {
+    public var snippetLine: String { snippet(now: .now) }
+
+    /// For an order, when it arrives or arrived, then the latest email.
+    public func snippet(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        if lens == .orders {
+            return [arrivalLine(now: now, calendar: calendar, locale: locale), latest.line].compactMap { $0 }.joined(separator: " · ")
+        }
         if lens == .jira, let change = events.last(where: { $0.statusChange != nil }) {
             return change.statusChange! + (change.messageID == latest.messageID ? "" : " · " + latest.line)
         }
         return latest.line
+    }
+
+    /// "Arrives Thursday" while on its way, "Delivered 18 Dec" once delivered.
+    public func arrivalLine(now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        guard lens == .orders else { return nil }
+        if state == .delivered { return deliveredOn.map { "Delivered \(OrderDates.dayMonth($0, calendar: calendar, locale: locale))" } }
+        guard !state.isDone, let arrives = order?.arrives else { return nil }
+        return OrderDates.arrivalLine(arrives, now: now, calendar: calendar, locale: locale)
     }
 
     /// The card's timeline, newest first; consecutive Jira comments fold into one line.
@@ -249,6 +289,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
 
     public var url: URL? {
         switch (lens, provider) {
+        case (.orders, _): (order?.orderURL ?? order?.trackingURL).flatMap(URL.init(string:))
         case (.jira, _): issue.flatMap { URL(string: "https://\(repo)/browse/\($0)") }
         case (.builds, .bitbucket): URL(string: "https://bitbucket.org/\(repo)/pipelines")
         case (.builds, _):
@@ -264,6 +305,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         case .pullRequests: "pull request"
         case .builds: "branch's builds"
         case .jira: "issue"
+        case .orders: "order"
         }
     }
 
@@ -297,7 +339,9 @@ public struct LensItem: Sendable, Hashable, Identifiable {
             group: group(lens: last.lens, state: state, role: role, entries: entries, live: record?.currentLive, now: now), live: record?.live,
             branch: last.branch, issue: last.issue, status: events.last { $0.toStatus != nil }?.toStatus,
             assignee: assigned.flatMap { $0.assigneeIsMe ? "You" : $0.event?.assignee },
-            streak: last.lens == .builds ? BuildStreak(entries.map { ($0.kind, $0.date) }) : nil
+            streak: last.lens == .builds ? BuildStreak(entries.map { ($0.kind, $0.date) }) : nil,
+            order: last.lens == .orders ? OrderInfo.merged(events.compactMap(\.order)) : nil,
+            deliveredOn: last.lens == .orders ? entries.last { $0.kind == .delivered }?.date : nil
         )
     }
 
@@ -308,7 +352,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
 
     static func role(lens: LensKind, events: [LensEvent], entries: [Entry]) -> Role {
         switch lens {
-        case .builds: return .watching
+        case .builds, .orders: return .watching
         case .jira:
             let assigned = entries.last { $0.kind == .assigned || $0.event?.assignee != nil }
             return assigned?.assigneeIsMe == true ? .assignee : .watching
@@ -331,6 +375,7 @@ public struct LensItem: Sendable, Hashable, Identifiable {
         switch lens {
         case .builds: return state == .passing ? .passing : .failing
         case .jira: return role == .assignee ? .assignedToYou : .otherOpen
+        case .orders: return state == .ordered ? .orderPlaced : .onTheWay
         case .pullRequests: break
         }
         if let group = live?.group() { return group }

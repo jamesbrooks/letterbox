@@ -251,6 +251,12 @@ public final class ReaderStore {
         return try await loader.download(attachment, of: message)
     }
 
+    /// The message's invite as a file Calendar can open.
+    public func inviteFile(for message: CachedMessage) async throws -> URL {
+        guard let loader else { throw GmailError.notFound }
+        return try await loader.inviteFile(for: message)
+    }
+
     /// A temporary file for an image in a message: its attachment when the image is one, else the image as the page showed it.
     public func imageFile(source: String, contentID: String?, of message: CachedMessage) async throws -> URL {
         guard let loader else { throw GmailError.notFound }

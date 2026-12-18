@@ -180,6 +180,10 @@ private struct MessageCard: View {
                 CodeBar(banners: banners)
                     .padding(.top, 12)
             }
+            if let invite = banners.invite {
+                InviteBar(invite: invite, clashes: banners.clashes, message: message, reader: reader)
+                    .padding(.top, 12)
+            }
             if banners.unsubscribe != nil {
                 ListBar(message: message, banners: banners, reader: reader, model: model)
                     .padding(.top, 12)
@@ -481,7 +485,7 @@ private struct LensCard: View {
                 }
                 Spacer(minLength: 0)
             }
-            Text(item.lens == .builds ? item.detailLine : item.title)
+            Text(item.lens == .builds || item.lens == .orders ? item.detailLine : item.title)
                 .font(.system(size: 15, weight: .semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
@@ -489,6 +493,9 @@ private struct LensCard: View {
                 Label(item.role == .assignee ? "Assigned to you" : item.assignee.map { $0 == "Unassigned" ? $0 : "Assigned to \($0)" } ?? "Assignee not in the emails", systemImage: "person")
                     .font(.system(size: 12))
                     .foregroundStyle(theme.color(.secondaryText))
+            }
+            if item.lens == .orders {
+                OrderDetails(item: item)
             }
             if let live = item.live {
                 LiveDetails(live: live, state: item.state, provider: item.provider)
@@ -514,7 +521,16 @@ private struct LensCard: View {
                 }
             }
             HStack(spacing: 8) {
-                if let url = item.url {
+                if item.lens == .orders {
+                    if let url = item.order?.trackingURL.flatMap(URL.init(string:)) {
+                        BannerButton(title: "Track Package", systemImage: "shippingbox") { NSWorkspace.shared.open(url) }
+                            .help(url.absoluteString)
+                    }
+                    if let url = item.order?.orderURL.flatMap(URL.init(string:)) {
+                        BannerButton(title: "Open Order", systemImage: "arrow.up.right.square") { NSWorkspace.shared.open(url) }
+                            .help(url.absoluteString)
+                    }
+                } else if let url = item.url {
                     BannerButton(title: "Open in \(item.provider.name)", systemImage: "arrow.up.right.square") {
                         NSWorkspace.shared.open(url)
                     }
@@ -541,6 +557,120 @@ private struct LensCard: View {
         case .pullRequests: "\(item.repo) #\(item.number)"
         case .builds: "\(item.repo) · \(item.branch ?? "") on \(item.provider.name)"
         case .jira: "\(item.issue ?? "") · \(item.repo)"
+        case .orders: [item.heading, item.order?.numberLine].compactMap { $0 }.joined(separator: " · ")
+        }
+    }
+}
+
+/// When an order arrives or arrived, and who carries it.
+private struct OrderDetails: View {
+    @Environment(\.theme) private var theme
+    let item: LensItem
+
+    var body: some View {
+        let lines = [item.arrivalLine(now: .now), item.order?.carrier.map { "With \($0)" }].compactMap { $0 }
+        if !lines.isEmpty {
+            Label(lines.joined(separator: " · "), systemImage: item.state == .delivered ? "checkmark.circle" : "calendar")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.color(.secondaryText))
+        }
+    }
+}
+
+/// A calendar invite in the message: when, where, who, whether it changed, what it clashes with, and a way into Calendar.
+private struct InviteBar: View {
+    @Environment(\.theme) private var theme
+    let invite: Invite
+    let clashes: [Invite]
+    let message: CachedMessage
+    let reader: ReaderStore
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: invite.isCancelled ? "calendar.badge.minus" : "calendar")
+                    .foregroundStyle(theme.color(.secondaryText))
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        if let badge {
+                            Text(badge)
+                                .font(.system(size: 11, weight: .semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .foregroundStyle(.white)
+                                .background(invite.isCancelled ? LensPill.colour(.declined) : theme.color(.accent), in: Capsule())
+                        }
+                        Text(invite.summary.isEmpty ? "Event" : invite.summary)
+                            .font(.system(size: 12, weight: .semibold))
+                            .strikethrough(invite.isCancelled)
+                    }
+                    Text(invite.when())
+                        .textSelection(.enabled)
+                    if let location = invite.location {
+                        Text(location)
+                            .foregroundStyle(theme.color(.secondaryText))
+                            .lineLimit(2)
+                            .textSelection(.enabled)
+                    }
+                    if let people {
+                        Text(people)
+                            .foregroundStyle(theme.color(.secondaryText))
+                    }
+                    ForEach(clashes, id: \.self) { clash in
+                        Label("Clashes with \(clash.summary.isEmpty ? "another event" : clash.summary), \(clash.when())", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.orange)
+                    }
+                    if let problem {
+                        Text(problem).foregroundStyle(Metrics.flag)
+                    }
+                }
+                Spacer(minLength: 0)
+                BannerButton(title: "Open in Calendar", systemImage: "calendar.badge.plus") { open() }
+                    .help("Open the invite in Calendar to answer it")
+            }
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 7))
+        .accessibilityElement(children: .combine)
+    }
+
+    private var badge: String? {
+        if invite.isCancelled { return "Cancelled" }
+        if invite.isReply { return "Reply" }
+        if invite.isUpdate { return "Updated" }
+        return nil
+    }
+
+    /// "Organised by Mia Torres · 4 people · Repeats weekly", or for a reply who answered.
+    private var people: String? {
+        if invite.isReply, let attendee = invite.attendees.first {
+            let answer = switch attendee.status {
+            case "ACCEPTED": "accepted"
+            case "DECLINED": "declined"
+            case "TENTATIVE": "said maybe"
+            default: "replied"
+            }
+            return "\(attendee.displayName) \(answer)"
+        }
+        var parts: [String] = []
+        if let organizer = invite.organizer { parts.append("Organised by \(organizer.displayName)") }
+        if !invite.attendees.isEmpty { parts.append(invite.attendees.count == 1 ? "1 person invited" : "\(invite.attendees.count) people invited") }
+        if let repeats = invite.repeats { parts.append(repeats == "YES" ? "Repeats" : "Repeats \(repeats.lowercased())") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func open() {
+        problem = nil
+        Task {
+            do {
+                NSWorkspace.shared.open(try await reader.inviteFile(for: message))
+            } catch {
+                problem = "Couldn't open the invite: \(error.localizedDescription)"
+            }
         }
     }
 }
@@ -659,9 +789,12 @@ struct LensPill: View {
 
     static func colour(_ state: LensState) -> Color {
         switch state {
-        case .open, .passing: Color(red: 0.12, green: 0.53, blue: 0.24)
+        case .open, .passing, .delivered: Color(red: 0.12, green: 0.53, blue: 0.24)
         case .merged, .done: Color(red: 0.51, green: 0.31, blue: 0.84)
-        case .declined, .failing: Color(red: 0.75, green: 0.22, blue: 0.2)
+        case .declined, .failing, .cancelled: Color(red: 0.75, green: 0.22, blue: 0.2)
+        case .ordered: Color(red: 0.4, green: 0.44, blue: 0.5)
+        case .shipped: Color(red: 0.0, green: 0.4, blue: 0.8)
+        case .outForDelivery: Color(red: 0.85, green: 0.45, blue: 0.05)
         }
     }
 

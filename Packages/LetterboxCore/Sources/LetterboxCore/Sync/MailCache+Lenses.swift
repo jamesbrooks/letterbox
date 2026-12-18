@@ -36,6 +36,7 @@ extension MailCache {
         for key in keys {
             let messages = try CachedMessage.filter(Column("lensKey") == key).order(Column("date")).fetchAll(db)
             let events = messages.compactMap(\.lensEvent)
+            if messages.isEmpty { try db.execute(sql: "DELETE FROM lensItem WHERE key = ?", arguments: [key]) }
             guard let fold = Lenses.fold(events), let newest = messages.last, let lens = events.last?.lens else { continue }
             try db.execute(sql: """
                 INSERT INTO lensItem(key, lens, state, title, updated) VALUES (?, ?, ?, ?, ?)

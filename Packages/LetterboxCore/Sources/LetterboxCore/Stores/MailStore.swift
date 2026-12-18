@@ -193,6 +193,8 @@ public final class MailStore {
     @ObservationIgnored private var contactsTimer: Task<Void, Never>?
     /// Lens items auto-archive has queued and not yet recorded.
     @ObservationIgnored var autoArchiving: Set<String> = []
+    /// Messages read ahead this session, so each body is fetched once.
+    @ObservationIgnored var readAhead: Set<String> = []
     /// Why live pull request state can't be had, per service, for the lens card.
     public internal(set) var liveNotices: [LensProvider: String] = [:]
 
@@ -270,6 +272,7 @@ public final class MailStore {
                     self.rebuildList()
                     if self.search != nil { self.runLocalSearch() }
                     self.autoArchiveLensItems()
+                    self.readAheadRecent()
                     if !newMail.isEmpty { self.refreshLive(newMail, reason: .newMail) }
                     let elapsed = (ContinuousClock.now - started).components
                     let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000

@@ -29,6 +29,8 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
     /// The lens item this message is about, such as `bitbucket:team/repo#482`.
     public var lensKey: String?
     public var lensEvent: LensEvent?
+    /// The calendar invite in the body, once the body has been fetched.
+    public var invite: Invite?
 
     public var id: String { "\(accountID)/\(messageID)" }
     /// Mail with a code or sign-in link, which nothing should archive automatically.
@@ -90,6 +92,7 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         signInLink = row["signInLink"]
         lensKey = row["lensKey"]
         lensEvent = lensKey == nil ? nil : try Self.json(row["lensEvent"])
+        invite = try Self.json(row["invite"])
     }
 
     private static let decoder = JSONDecoder()
@@ -353,6 +356,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v15-builds-and-jira") { db in
             try addBuildsAndJira(db)
         }
+        migrator.registerMigration("v16-orders-and-invites") { db in
+            try addOrdersAndInvites(db)
+        }
         return migrator
     }
 
@@ -547,14 +553,23 @@ public final class MailCache: Sendable {
             try ThreadRecord.deleteOne(db, key: ["accountID": accountID, "threadID": thread.id])
             return []
         }
-        let found = try Row.fetchAll(db, sql: "SELECT messageID, code, signInLink FROM message WHERE accountID = ? AND threadID = ? AND (code IS NOT NULL OR signInLink IS NOT NULL)", arguments: [accountID, thread.id])
-        let earlier = Dictionary(found.map { ($0["messageID"] as String, (code: $0["code"] as String?, link: $0["signInLink"] as String?)) }, uniquingKeysWith: { a, _ in a })
+        let found = try CachedMessage.filter(Column("accountID") == accountID && Column("threadID") == thread.id
+            && (Column("code") != nil || Column("signInLink") != nil || Column("invite") != nil || Column("lensKey").like("order:%"))).fetchAll(db)
+        let earlier = Dictionary(found.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
         var keys = Set<String>()
         for message in messages {
             var cached = CachedMessage(accountID: accountID, message: message)
             if let kept = earlier[message.id] {
                 cached.code = cached.code ?? kept.code
-                cached.signInLink = cached.signInLink ?? kept.link
+                cached.signInLink = cached.signInLink ?? kept.signInLink
+                cached.invite = kept.invite
+                if kept.lensEvent?.order?.fromBody == true, cached.lensEvent.map({ $0.lens == .orders }) ?? true {
+                    cached.lensEvent = kept.lensEvent
+                    cached.lensKey = kept.lensKey
+                }
+            }
+            if let event = cached.lensEvent, event.lens == .orders, event.order?.number == nil, let key = try adoptedOrderKey(db, event: event) {
+                cached.lensKey = key
             }
             try cached.save(db)
             if let key = cached.lensKey { keys.insert(key) }

@@ -27,13 +27,17 @@ public struct FullMessageFindings: Sendable, Equatable {
     public var listID: String?
     public var code: String?
     public var signInLink: String?
+    public var invite: Invite?
+    public var order: OrderReading?
 
-    public init(listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil, listID: String? = nil, code: String? = nil, signInLink: String? = nil) {
+    public init(listUnsubscribe: String? = nil, listUnsubscribePost: String? = nil, listID: String? = nil, code: String? = nil, signInLink: String? = nil, invite: Invite? = nil, order: OrderReading? = nil) {
         self.listUnsubscribe = listUnsubscribe
         self.listUnsubscribePost = listUnsubscribePost
         self.listID = listID
         self.code = code
         self.signInLink = signInLink
+        self.invite = invite
+        self.order = order
     }
 }
 
@@ -49,7 +53,23 @@ extension MailCache {
             message.listID = findings.listID
             message.code = message.code ?? findings.code
             message.signInLink = message.signInLink ?? findings.signInLink
+            message.invite = findings.invite ?? message.invite
+            var keys = Set<String>()
+            if let order = findings.order, let event = OrderReader.enrich(message.lensEvent, with: order, fromAddress: message.fromAddress, fromName: message.fromName), event.lens == .orders {
+                let oldKey = message.lensKey
+                message.lensEvent = event
+                message.lensKey = try Self.adoptedOrderKey(db, event: event) ?? event.key
+                if let oldKey, oldKey != message.lensKey {
+                    keys.insert(oldKey)
+                    // Mail keyed by the same item joins the order once a body names its number.
+                    if oldKey.contains("/~") {
+                        try db.execute(sql: "UPDATE message SET lensKey = ? WHERE lensKey = ?", arguments: [message.lensKey, oldKey])
+                    }
+                }
+                if let key = message.lensKey { keys.insert(key) }
+            }
             if message != before { try message.update(db) }
+            if !keys.isEmpty { try Self.refreshLensItems(db, keys: keys) }
             return message
         }
     }

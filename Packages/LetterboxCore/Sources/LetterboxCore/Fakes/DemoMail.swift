@@ -14,7 +14,7 @@ public enum DemoMail {
         for (index, account) in accounts.enumerated() {
             let labels = FakeGmailServer.defaultLabels + (index == 0
                 ? [GmailLabel(id: "Label_1", name: "Receipts"), GmailLabel(id: "Label_2", name: "Family"), GmailLabel(id: "Label_3", name: "Travel")]
-                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests"), GmailLabel(id: jiraLabel, name: "Jira")]
+                : [GmailLabel(id: "Label_1", name: "Clients"), GmailLabel(id: "Label_2", name: "Deploys")]) + [GmailLabel(id: pullRequestsLabel, name: "Pull Requests"), GmailLabel(id: jiraLabel, name: "Jira"), GmailLabel(id: ordersLabel, name: "Orders")]
             server.addAccount(account.gmail, labels: labels)
             try tokens.setRefreshToken(server.issueRefreshToken(for: account.gmail), for: account.id)
             let me = account.identities.first?.address ?? account.gmail
@@ -43,12 +43,13 @@ public enum DemoMail {
 
     static let pullRequestsLabel = "Label_9"
     static let jiraLabel = "Label_10"
+    static let ordersLabel = "Label_11"
 
     /// Adds Pull Requests and Jira lens folders over both demo accounts when the config has none, so `--demo` shows the lenses.
     @MainActor public static func withLensFolder(_ config: AppConfig) -> AppConfig {
         var config = config
         let ids = config.accounts.isEmpty ? ["personal", "work"] : config.accounts.map(\.id)
-        for (lens, name, icon) in [(LensKind.jira, "Jira", "checklist"), (.pullRequests, "Pull Requests", "arrow.triangle.pull")] {
+        for (lens, name, icon) in [(LensKind.orders, "Orders", "shippingbox"), (.jira, "Jira", "checklist"), (.pullRequests, "Pull Requests", "arrow.triangle.pull")] {
             guard !config.sidebar.folders.contains(where: { $0.lens == lens }) else { continue }
             let folder = AppConfig.Folder(name: name, icon: icon, labels: ids.map { AppConfig.LabelReference(accountID: $0, name: name) }, lens: lens)
             config.sidebar.favourites.removeAll { if case .folder(let old) = $0 { old.name.lowercased() == folder.name.lowercased() } else { false } }
@@ -295,6 +296,17 @@ public enum DemoMail {
         jiraMail(index: index) { id, thread, labels, from, subject, minutesAgo, text in
             add(id, thread: thread, labels: labels, from: from, subject: subject, minutesAgo: minutesAgo, text: text)
         }
+        if index == 0 {
+            for order in orderMail(now: now) {
+                add(order.id, labels: order.labels, from: order.from, subject: order.subject, minutesAgo: order.minutesAgo, text: order.html == nil ? order.text : nil, html: order.html)
+            }
+        } else {
+            for invite in inviteMail(now: now) {
+                add(invite.id, labels: ["INBOX", "UNREAD"], from: invite.from, subject: invite.subject, minutesAgo: invite.minutesAgo, text: invite.text,
+                    attachments: [FakeGmailServer.Attachment(filename: "invite.ics", mimeType: "application/ics", data: Data(invite.calendar.utf8))])
+                list[list.count - 1].calendar = invite.calendar
+            }
+        }
 
         let senders = index == 0
             ? ["Sam Lee <sam@example.net>", "Corner Bakery <hello@bakery.example>", "Cycle Club <rides@cycle.example>", "Library <notices@library.example>", "Alex Morgan <alex@example.org>", "Bank <alerts@bank.example>", "Garden Supplies <news@garden.example>"]
@@ -327,6 +339,75 @@ public enum DemoMail {
             add("old\(number)", labels: number % 5 == 0 ? ["Label_1"] : [], from: from, subject: "\(subject) \(2025 - number / 20)", minutesAgo: day * (400 + Double(number) * 15), text: text)
         }
         return list
+    }
+
+    struct DemoOrder {
+        var id: String
+        var labels: [String]
+        var from: String
+        var subject: String
+        var minutesAgo: Double
+        var text: String
+        var html: String?
+    }
+
+    /// A made-up shop order with schema.org markup that is on its way, and a delivered one from another made-up shop.
+    static func orderMail(now: Date) -> [DemoOrder] {
+        let arrives = ISO8601DateFormatter.string(from: now.addingTimeInterval(2 * 86400), timeZone: .current, formatOptions: [.withFullDate])
+        let markup = { (status: String) in """
+            <script type="application/ld+json">{"@context": "http://schema.org", "@type": "Order", "merchant": {"@type": "Organization", "name": "Northwind Supplies"},
+            "orderNumber": "NW-48213", "orderStatus": "http://schema.org/\(status)", "url": "https://northwind.example/orders/NW-48213",
+            "acceptedOffer": [{"@type": "Offer", "itemOffered": {"@type": "Product", "name": "Cedar planter box"}}, {"@type": "Offer", "itemOffered": {"@type": "Product", "name": "Potting mix 30 L"}}],
+            "orderDelivery": {"@type": "ParcelDelivery", "expectedArrivalUntil": "\(arrives)", "trackingUrl": "https://track.parcels.example/NW48213"}}</script>
+            """ }
+        let from = "Northwind Supplies <orders@northwind.example>"
+        return [
+            DemoOrder(id: "order1", labels: [ordersLabel], from: from, subject: "Your Northwind Supplies order #NW-48213 is confirmed", minutesAgo: 2 * 1440, text: "",
+                      html: markup("OrderProcessing") + "<h2>Thanks for your order</h2><p>Cedar planter box and Potting mix 30 L.</p><p><a href=\"https://northwind.example/orders/NW-48213\">View your order</a></p>"),
+            DemoOrder(id: "order2", labels: [ordersLabel, "UNREAD"], from: from, subject: "Your order #NW-48213 has shipped", minutesAgo: 70, text: "",
+                      html: markup("OrderInTransit") + "<h2>Your order is on its way</h2><p><a href=\"https://track.parcels.example/NW48213\">Track your parcel</a></p>"),
+            DemoOrder(id: "order3", labels: [ordersLabel], from: "Harbour Books <shipment-tracking@harbourbooks.example>", subject: "Shipped: ‘The Tidewater Atlas’", minutesAgo: 3 * 1440,
+                      text: "Your package was shipped! Order # 301-5550123-7788. Arriving Friday."),
+            DemoOrder(id: "order4", labels: [ordersLabel], from: "Harbour Books <shipment-tracking@harbourbooks.example>", subject: "Delivered: ‘The Tidewater Atlas’", minutesAgo: 1440 + 300,
+                      text: "Your package was delivered. Order # 301-5550123-7788."),
+        ]
+    }
+
+    struct DemoInvite {
+        var id: String
+        var from: String
+        var subject: String
+        var minutesAgo: Double
+        var text: String
+        var calendar: String
+    }
+
+    /// Two made-up invites for tomorrow morning that overlap, so the reader shows a clash.
+    static func inviteMail(now: Date) -> [DemoInvite] {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now))!
+        let stamp = { (date: Date) -> String in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = .gmt
+            formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+            return formatter.string(from: date)
+        }
+        func ics(uid: String, summary: String, hour: Double, minutes: Double, location: String, organizer: String, attendees: [String]) -> String {
+            let start = tomorrow.addingTimeInterval(hour * 3600)
+            return (["BEGIN:VCALENDAR", "PRODID:-//Letterbox demo//EN", "VERSION:2.0", "METHOD:REQUEST", "BEGIN:VEVENT",
+                     "DTSTART:\(stamp(start))", "DTEND:\(stamp(start.addingTimeInterval(minutes * 60)))", "UID:\(uid)", "SUMMARY:\(summary)", "LOCATION:\(location)",
+                     "ORGANIZER;CN=\(organizer):mailto:\(organizer.split(separator: " ").first!.lowercased())@studio.example"]
+                    + attendees.map { "ATTENDEE;CN=\($0);PARTSTAT=NEEDS-ACTION:mailto:\($0.split(separator: " ").first!.lowercased())@studio.example" }
+                    + ["SEQUENCE:0", "END:VEVENT", "END:VCALENDAR"]).joined(separator: "\r\n")
+        }
+        return [
+            DemoInvite(id: "invite1", from: "Priya Shah <priya@studio.example>", subject: "Invitation: Sprint planning @ 10am", minutesAgo: 95, text: "Priya Shah has invited you to Sprint planning.",
+                       calendar: ics(uid: "sprint-planning@studio.example", summary: "Sprint planning", hour: 10, minutes: 60, location: "Room 4", organizer: "Priya Shah", attendees: ["Tom Reid", "Jan Ito", "James Brooks"])),
+            DemoInvite(id: "invite2", from: "Tom Reid <tom@studio.example>", subject: "Invitation: Design review @ 10:30am", minutesAgo: 35, text: "Tom Reid has invited you to Design review.",
+                       calendar: ics(uid: "design-review@studio.example", summary: "Design review", hour: 10.5, minutes: 45, location: "Video call", organizer: "Tom Reid", attendees: ["Priya Shah", "James Brooks"])),
+        ]
     }
 
     static let tinyPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGNgYPj/n4GBgYGBAQAYhgH/Y9F7mQAAAABJRU5ErkJggg==")!
