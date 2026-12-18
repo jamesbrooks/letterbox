@@ -300,14 +300,6 @@ final class AppModel {
 extension AppModel {
     var relayURL: URL? { config?.push.relayURL }
 
-    private var environment: APNsEnvironment {
-        #if DEBUG
-        .sandbox
-        #else
-        .production
-        #endif
-    }
-
     /// Sets up registration when the config names a relay and the Keychain has its secret; asks iOS for the device token.
     func configureRelay() {
         guard !isDemo, let services = mail.services, let url = relayURL, (try? relaySecrets.secret()) != nil else {
@@ -323,7 +315,8 @@ extension AppModel {
             registrarURL = url
             registrar = RelayRegistrar(
                 client: RelayClient(baseURL: url, transport: services.transport),
-                environment: environment,
+                // Every install is development-signed from the Mac, so pushes go through the APNs sandbox.
+                environment: .sandbox,
                 secret: { (try? secrets.secret()) ?? nil },
                 report: { [weak self] state in Task { @MainActor in self?.relayStateChanged(state) } }
             )

@@ -41,6 +41,8 @@ xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMac -derivedDataPath bu
 
 `scripts/release.sh` builds a signed Release copy from a cache and installs it in `/Applications`, restarting Letterbox if it was running. Pass `--notarize` for a full, notarized build that runs on other Macs.
 
+`scripts/install-ios.sh` is the iPhone's counterpart: it builds a development-signed Release copy from a cache and installs it on the paired iPhone over cable or Wi-Fi, keeping the app's data. It finds the phone by itself (the one that already has Letterbox if several are paired); `--device` picks another, and `--launch` opens the app afterwards. The phone needs Developer Mode on.
+
 The iPhone badge comes from the push relay in [Relay/](Relay/README.md), a Cloudflare Worker that turns Gmail's Pub/Sub notices into APNs pushes. The Mac app doesn't need it.
 
 ## Configuration

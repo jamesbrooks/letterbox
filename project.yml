@@ -99,9 +99,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_NSContactsUsageDescription: Letterbox suggests recipients from your contacts when apple_contacts is on in config.toml.
         SWIFT_STRICT_CONCURRENCY: complete
-      configs:
-        Debug:
-          CODE_SIGN_ENTITLEMENTS: Apps/LetterboxiOS/LetterboxiOS.entitlements
+        CODE_SIGN_ENTITLEMENTS: Apps/LetterboxiOS/LetterboxiOS.entitlements
   LetterboxiOSUITests:
     type: bundle.ui-testing
     platform: iOS
