@@ -533,7 +533,7 @@ final class MessageCellView: NSTableCellView {
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
         setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet, conversation.code.map { "Code \(CodeDetector.display($0))" }].compactMap { $0 }.joined(separator: ", "))
         if let item = conversation.lens {
-            showLens(item, conversation: conversation, needsYou: row.needsYou, isSelected: isSelected, accent: isSelected ? primary : theme[.accent].nsColor)
+            showLens(item, conversation: conversation, isSelected: isSelected)
         } else if let item = conversation.inlineLens, copyValue == nil {
             showPill(item, text: item.inlinePill(), isSelected: isSelected)
             setAccessibilityLabel([accessibilityLabel(), item.inlinePill()].compactMap { $0 }.joined(separator: ", "))
@@ -542,22 +542,14 @@ final class MessageCellView: NSTableCellView {
     }
 
     /// A lens item's row: heading, its detail line with a state pill, and the latest event as the snippet.
-    private func showLens(_ item: LensItem, conversation: Conversation, needsYou: Bool, isSelected: Bool, accent: NSColor) {
+    private func showLens(_ item: LensItem, conversation: Conversation, isSelected: Bool) {
         sender.stringValue = item.heading
         subject.stringValue = item.detailLine
-        if needsYou {
-            let line = NSMutableAttributedString(string: "Needs you", attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: accent])
-            line.append(NSAttributedString(string: " · \(item.detailLine)", attributes: [.font: subject.font as Any, .foregroundColor: subject.textColor as Any]))
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byTruncatingTail
-            line.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: line.length))
-            subject.attributedStringValue = line
-        }
         snippet.stringValue = item.snippetLine
         count.stringValue = ""
         copyValue = nil
         showPill(item, text: item.stateTitle, isSelected: isSelected)
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.heading, item.stateTitle, needsYou ? "Needs you" : nil, item.detailLine, item.snippetLine].compactMap { $0 }.joined(separator: ", "))
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.heading, item.stateTitle, item.detailLine, item.snippetLine].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// The chip as the item's state pill.

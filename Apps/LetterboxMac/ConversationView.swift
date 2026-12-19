@@ -846,37 +846,6 @@ private struct ReviewerBadge: View {
     }
 }
 
-/// The item's state as a small coloured capsule.
-struct LensPill: View {
-    let item: LensItem
-
-    var body: some View {
-        Text(item.stateTitle)
-            .font(.system(size: 11, weight: .semibold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .foregroundStyle(.white)
-            .background(Self.colour(item), in: Capsule())
-    }
-
-    static func colour(_ state: LensState) -> Color {
-        switch state {
-        case .open, .passing, .delivered: Color(red: 0.12, green: 0.53, blue: 0.24)
-        case .merged, .done: Color(red: 0.51, green: 0.31, blue: 0.84)
-        case .declined, .failing, .cancelled: Color(red: 0.75, green: 0.22, blue: 0.2)
-        case .ordered: Color(red: 0.4, green: 0.44, blue: 0.5)
-        case .shipped: Color(red: 0.0, green: 0.4, blue: 0.8)
-        case .outForDelivery: Color(red: 0.85, green: 0.45, blue: 0.05)
-        }
-    }
-
-    /// Open tasks are blue, as in Jira, rather than an open pull request's green; the digest row is grey.
-    static func colour(_ item: LensItem) -> Color {
-        if item.isDigest { return colour(.ordered) }
-        return item.lens == .tasks && item.state == .open ? Color(red: 0.0, green: 0.4, blue: 0.8) : colour(item.state)
-    }
-}
-
 /// A code or sign-in link found in the message, ready to copy.
 private struct CodeBar: View {
     @Environment(\.theme) private var theme

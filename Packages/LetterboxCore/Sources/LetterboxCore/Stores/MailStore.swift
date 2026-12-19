@@ -84,8 +84,6 @@ public struct ListRow: Identifiable, Equatable, Sendable {
     public var time: String
     public var group: DayGroup
     public var id: String { conversation.id }
-    /// A lens item that waits on you, in a list grouped by day, where no group header says so.
-    public var needsYou: Bool { group.isDay && conversation.lens?.needsYou == true }
     /// Distinct per section, so a row that moves between day groups gets a fresh view.
     public var viewID: String { "\(group.rawValue)/\(conversation.id)" }
 }

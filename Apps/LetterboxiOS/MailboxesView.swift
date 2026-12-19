@@ -78,6 +78,7 @@ struct MailboxesView: View {
                         }
                     }
                 }
+                .accessibilityIdentifier("folder-\(folder.name)")
                 .markAllReadMenu(selection, mail: mail)
             }
         }

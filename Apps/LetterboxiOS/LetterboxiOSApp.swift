@@ -152,6 +152,9 @@ final class AppState {
         configStore?.stop()
         folderURL = url
         let store = ConfigStore(folder: ConfigFolder(root: url), access: access)
+        #if DEBUG
+        if isDemo { store.adjust = DemoMail.withLensFolder }
+        #endif
         configStore = store
         store.start()
         Log.config.info("Config folder \(url.lastPathComponent, privacy: .public)")

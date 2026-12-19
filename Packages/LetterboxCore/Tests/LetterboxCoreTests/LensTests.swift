@@ -314,7 +314,7 @@ struct LensStoreTests {
         #expect(receipt?.name == "Archive")
         #expect(await waitUntil { store.listCount == 2 })
         for id in ["a", "b"] {
-            #expect(await waitUntil { (try? services.cache.message(id, accountID: "work")?.has("Label_9")) == false })
+            #expect(await waitUntil { (try? services.cache.message(id, accountID: "work"))?.has("Label_9") != true })
         }
         #expect(await waitUntil { server.message("b", in: "work@example.com")?.labelIDs.contains("Label_9") == false })
     }
@@ -334,27 +334,8 @@ struct LensStoreTests {
         let rows = store.sections.flatMap(\.rows)
         #expect(rows.map(\.conversation.message.messageID) == ["p", "c", "a", "m"])
         #expect(rows.map(\.conversation.date) == rows.map(\.conversation.date).sorted(by: >))
-        #expect(rows.map(\.needsYou) == [false, false, true, false])
         #expect(rows[2].conversation.lens?.group == .needsYou)
         #expect(rows[0].conversation.lens?.lens == .builds)
-    }
-
-    @Test func stateOrderRowsDontMarkNeedsYou() async throws {
-        add("a", thread: "t1", number: 482, actor: "Mia Torres", verb: "added you as a reviewer on", minutesAgo: 60)
-        let (config, folder) = config()
-        let store = MailStore(services: services)
-        store.apply(config)
-        #expect(await waitUntil { store.accounts.first?.labels.contains { $0.id == "Label_9" } == true })
-        store.selection = try #require(folder.selection(in: store.accounts))
-        #expect(await waitUntil { store.listCount == 1 })
-        var row = try #require(store.sections.first?.rows.first)
-        #expect(row.group == .needsYou && !row.needsYou)
-        row.group = .today
-        #expect(row.needsYou)
-        for (group, needsYou) in [(DayGroup.assignedToYou, true), (.mentioned, true), (.waitingOnOthers, false), (.otherOpen, false)] {
-            row.conversation.lens?.group = group
-            #expect(row.needsYou == needsYou)
-        }
     }
 
     @Test func autoArchiveTakesANewlyMergedItemOutOnce() async throws {

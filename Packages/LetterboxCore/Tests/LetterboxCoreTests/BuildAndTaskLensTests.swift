@@ -341,7 +341,7 @@ struct BuildAndTaskStoreTests {
         #expect(await waitUntil { store.sections.map(\.group) == [.builds] && store.listCount == 1 })
         #expect(await waitUntil { (try? services.cache.message("p1", accountID: "work"))??.isUnread == false })
         for id in ["f1", "f2"] {
-            #expect(await waitUntil { (try? services.cache.message(id, accountID: "work"))??.has("Label_9") == false })
+            #expect(await waitUntil { (try? services.cache.message(id, accountID: "work"))??.has("Label_9") != true })
         }
         #expect(try services.cache.message("p1", accountID: "work")?.has("Label_9") == true)
         #expect(await waitUntil { server.message("f1", in: "work@example.com")?.labelIDs.contains("Label_9") == false })

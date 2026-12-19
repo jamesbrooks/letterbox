@@ -172,8 +172,30 @@ struct InviteLoadingTests {
         #expect(loaded.banners.invite?.summary == "Review")
         #expect(loaded.banners.clashes.map(\.summary) == ["Planning"])
         try cache.replaceThread(try await client.thread(id: "i1", format: .metadata), for: "personal")
-        #expect(try cache.message("i1", accountID: "personal")?.invite?.uid == "one")
+        let stored = try #require(try cache.message("i1", accountID: "personal")?.invite)
+        #expect(stored.uid == "one")
+        #expect(abs(stored.start.timeIntervalSince(start)) < 1)
         let file = try await loader.inviteFile(for: one)
         #expect(try String(contentsOf: file, encoding: .utf8).contains("UID:one"))
+    }
+}
+
+struct CacheJSONDateTests {
+    @Test func readsDatesInBothStoredForms() throws {
+        let date = Date(timeIntervalSince1970: 1_798_000_000)
+        let grdb = try JSONEncoder.millis.encode([date])
+        let plain = try JSONEncoder().encode([date])
+        for data in [grdb, plain] {
+            let read = try CachedMessage.decoder.decode([Date].self, from: data)
+            #expect(abs(read[0].timeIntervalSince(date)) < 0.001)
+        }
+    }
+}
+
+private extension JSONEncoder {
+    static var millis: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        return encoder
     }
 }
