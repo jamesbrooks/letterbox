@@ -190,6 +190,7 @@ public actor SyncEngine {
         var deleted: [String] = []
         var labelChanges: [MailCache.LabelChange] = []
         var relevantAdds: [String: String] = [:]
+        var threadHistory: [String: String] = [:]
         let kept = Self.windowLabels.union(pinned)
         let relevant = { (labels: [String]?) in (labels ?? []).contains(where: kept.contains) }
 
@@ -208,12 +209,14 @@ public actor SyncEngine {
             for change in record.labelsRemoved ?? [] {
                 labelChanges.append(.init(messageID: change.message.id, removing: change.labelIds))
             }
+            let touched = (record.labelsAdded ?? []).map(\.message) + (record.labelsRemoved ?? []).map(\.message) + (record.messagesDeleted ?? []).map(\.message)
+            for message in touched { threadHistory[message.threadId] = record.id }
         }
         let cached = try cache.cachedMessageIDs(Set(relevantAdds.keys), accountID: accountID)
         for (messageID, threadID) in relevantAdds where !cached.contains(messageID) { affected.insert(threadID) }
 
         let threads = affected.isEmpty ? [] : try await fetchThreads(Array(affected))
-        try cache.applyHistory(labelChanges: labelChanges, deleting: deleted, replacing: threads, for: accountID)
+        try cache.applyHistory(labelChanges: labelChanges, deleting: deleted, replacing: threads, threadHistory: threadHistory, for: accountID)
         if !records.isEmpty {
             try cache.replaceLabels(try await client.labels(), for: accountID)
             try cache.prune(accountID: accountID, limit: limit, pinned: pinned)

@@ -216,6 +216,21 @@ struct ActionTests {
         #expect(try labels("b1") == ["INBOX"])
     }
 
+    @Test func aFetchReadBeforeAnActionCantUndoItAfterHistorySync() async throws {
+        let engine = engine()
+        try await engine.sync()
+        let stale = try await client.thread(id: "tc", format: .metadata)
+        let queue = queue()
+        try await queue.enqueue(.archive, targets: [target("tc", newest: "c1")])
+        await queue.drain()
+        try await engine.sync()
+        #expect(try labels("c1") == ["STARRED"])
+
+        try cache.replaceThreads([stale], for: "personal")
+        #expect(try labels("c1") == ["STARRED"])
+        #expect(try inbox() == ["ta", "tb"])
+    }
+
     @Test func undoBeforeSendingDropsTheActionWithoutCallingGmail() async throws {
         try await engine().sync()
         let queue = queue()

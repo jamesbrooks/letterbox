@@ -526,11 +526,18 @@ public final class MailCache: Sendable {
     }
 
     /// Label changes, deletes and refetched threads land in one write, so a replaced message (an updated draft) never briefly disappears.
-    public func applyHistory(labelChanges: [LabelChange] = [], deleting messageIDs: [String], replacing threads: [GmailThread], for accountID: String) throws {
+    /// `threadHistory` moves each cached thread's history id up to the newest record that touched it, so a fetch read earlier can't overwrite these changes.
+    public func applyHistory(labelChanges: [LabelChange] = [], deleting messageIDs: [String], replacing threads: [GmailThread], threadHistory: [String: String] = [:], for accountID: String) throws {
         guard !labelChanges.isEmpty || !messageIDs.isEmpty || !threads.isEmpty else { return }
         try writer.write { db in
             for change in labelChanges {
                 try Self.updateLabels(db, messageID: change.messageID, accountID: accountID, adding: change.adding, removing: change.removing)
+            }
+            for (threadID, historyID) in threadHistory {
+                guard var record = try ThreadRecord.fetchOne(db, key: ["accountID": accountID, "threadID": threadID]),
+                      record.historyID != historyID, !Self.isOlder(historyID, than: record.historyID) else { continue }
+                record.historyID = historyID
+                try record.update(db)
             }
             guard !messageIDs.isEmpty || !threads.isEmpty else { return }
             try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).deleteAll(db)
@@ -550,6 +557,8 @@ public final class MailCache: Sendable {
 
     /// Returns the lens items the thread's messages belong to.
     private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws -> Set<String> {
+        if let cached = try ThreadRecord.fetchOne(db, key: ["accountID": accountID, "threadID": thread.id])?.historyID,
+           isOlder(thread.historyId, than: cached) { return [] }
         let messages = thread.messages ?? []
         let ids = messages.map(\.id)
         try CachedMessage
@@ -589,6 +598,12 @@ public final class MailCache: Sendable {
         }
         try db.execute(sql: "INSERT INTO thread(accountID, threadID, historyID) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET historyID = excluded.historyID", arguments: [accountID, thread.id, thread.historyId])
         return keys
+    }
+
+    /// Whether Gmail history id `a` is older than `b`; a missing or non-numeric id never counts as older.
+    static func isOlder(_ a: String?, than b: String?) -> Bool {
+        guard let a = a.flatMap(UInt64.init), let b = b.flatMap(UInt64.init) else { return false }
+        return a < b
     }
 
     public func deleteMessage(_ messageID: String, for accountID: String) throws {
