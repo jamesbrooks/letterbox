@@ -120,7 +120,15 @@ public enum ConfigParser {
                 }
                 if !autoArchive.contains(state) { autoArchive.append(state) }
             }
-            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels, lens: lens, autoArchive: autoArchive))
+            var order = LensOrder.state
+            if let value = try folder.string("order") {
+                guard lens != nil else { throw folder.error("order", "sidebar.folders \"\(name)\" sets order without a lens, such as lens = \"pull-requests\"") }
+                guard let parsed = LensOrder(rawValue: value.lowercased()) else {
+                    throw folder.error("order", "order = \"\(value)\" in sidebar.folders \"\(name)\" should be \(LensOrder.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: " or "))")
+                }
+                order = parsed
+            }
+            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels, lens: lens, autoArchive: autoArchive, order: order))
         }
 
         var favourites: [AppConfig.Favourite] = []

@@ -195,6 +195,21 @@ struct LensConfigTests {
         #expect(problem("auto_archive = [\"merged\"]")?.description.contains("without a lens") == true)
     }
 
+    @Test func readsOrder() throws {
+        #expect(try parse("lens = \"pull-requests\"").sidebar.folders.first?.order == .state)
+        #expect(try parse("lens = \"pull-requests\"\norder = \"Recent\"").sidebar.folders.first?.order == .recent)
+        #expect(try parse("lens = \"tasks\"\norder = \"state\"").sidebar.folders.first?.order == .state)
+    }
+
+    @Test func badOrderValuesAreErrorsWithALine() {
+        let unknown = problem("lens = \"pull-requests\"\norder = \"newest\"")
+        #expect(unknown?.description.contains("newest") == true)
+        #expect(unknown?.line == 10)
+        let lensless = problem("order = \"recent\"")
+        #expect(lensless?.description.contains("without a lens") == true)
+        #expect(lensless?.line == 9)
+    }
+
     @Test func aLensFolderWithOneLabelStaysAFolder() {
         let accounts = [AccountState(id: "work", name: "Work", gmail: "work@example.com", status: .ready, labels: [GmailLabel(id: "Label_9", name: "Pull Requests")])]
         let folder = AppConfig.Folder(name: "Pull Requests", labels: [AppConfig.LabelReference(accountID: "work", name: "Pull Requests")], lens: .pullRequests)
@@ -266,12 +281,12 @@ struct LensStoreTests {
                                            text: "\(actor) \(verb) pull request #\(number): \(title)"), to: "work@example.com")
     }
 
-    func config(autoArchive: [LensState] = []) -> (AppConfig, AppConfig.Folder) {
+    func config(autoArchive: [LensState] = [], order: LensOrder = .state) -> (AppConfig, AppConfig.Folder) {
         var config = AppConfig()
         var account = AppConfig.Account(id: "work", name: "Work", gmail: "work@example.com")
         account.identities = [AppConfig.Identity(address: "work@example.com", name: "Robin Ash", sendVia: "gmail")]
         config.accounts = [account]
-        let folder = AppConfig.Folder(name: "Pull Requests", labels: [AppConfig.LabelReference(accountID: "work", name: "Pull Requests")], lens: .pullRequests, autoArchive: autoArchive)
+        let folder = AppConfig.Folder(name: "Pull Requests", labels: [AppConfig.LabelReference(accountID: "work", name: "Pull Requests")], lens: .pullRequests, autoArchive: autoArchive, order: order)
         config.sidebar.favourites.append(.folder(folder))
         return (config, folder)
     }
@@ -302,6 +317,44 @@ struct LensStoreTests {
             #expect(try services.cache.message(id, accountID: "work")?.has("Label_9") == false)
         }
         #expect(await waitUntil { server.message("b", in: "work@example.com")?.labelIDs.contains("Label_9") == false })
+    }
+
+    @Test func recentOrderListsItemsByLatestUpdateInDayGroups() async throws {
+        add("a", thread: "t1", number: 482, actor: "Mia Torres", verb: "added you as a reviewer on", minutesAgo: 60)
+        add("c", thread: "t3", number: 470, actor: "Robin Ash", verb: "approved", minutesAgo: 20)
+        server.add(FakeGmailServer.Message(id: "p", labelIDs: ["Label_9"], from: "Bitbucket <\(bitbucket)>", to: "work@example.com", subject: "[Bitbucket] Pipeline for main failed on 4f2c9a1 (harbourline/booking-api)", date: .now.addingTimeInterval(-10 * 60)), to: "work@example.com")
+        server.add(FakeGmailServer.Message(id: "m", labelIDs: ["Label_9"], from: "Ravi Kim <ravi@example.com>", to: "work@example.com", subject: "Standup notes", date: .now.addingTimeInterval(-3 * 86400)), to: "work@example.com")
+        let (config, folder) = config(order: .recent)
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { store.accounts.first?.labels.contains { $0.id == "Label_9" } == true })
+        store.selection = try #require(folder.selection(in: store.accounts))
+        #expect(await waitUntil { store.listCount == 4 })
+        #expect(store.sections.allSatisfy { $0.group.isDay })
+        let rows = store.sections.flatMap(\.rows)
+        #expect(rows.map(\.conversation.message.messageID) == ["p", "c", "a", "m"])
+        #expect(rows.map(\.conversation.date) == rows.map(\.conversation.date).sorted(by: >))
+        #expect(rows.map(\.needsYou) == [false, false, true, false])
+        #expect(rows[2].conversation.lens?.group == .needsYou)
+        #expect(rows[0].conversation.lens?.lens == .builds)
+    }
+
+    @Test func stateOrderRowsDontMarkNeedsYou() async throws {
+        add("a", thread: "t1", number: 482, actor: "Mia Torres", verb: "added you as a reviewer on", minutesAgo: 60)
+        let (config, folder) = config()
+        let store = MailStore(services: services)
+        store.apply(config)
+        #expect(await waitUntil { store.accounts.first?.labels.contains { $0.id == "Label_9" } == true })
+        store.selection = try #require(folder.selection(in: store.accounts))
+        #expect(await waitUntil { store.listCount == 1 })
+        var row = try #require(store.sections.first?.rows.first)
+        #expect(row.group == .needsYou && !row.needsYou)
+        row.group = .today
+        #expect(row.needsYou)
+        for (group, needsYou) in [(DayGroup.assignedToYou, true), (.mentioned, true), (.waitingOnOthers, false), (.otherOpen, false)] {
+            row.conversation.lens?.group = group
+            #expect(row.needsYou == needsYou)
+        }
     }
 
     @Test func autoArchiveTakesANewlyMergedItemOutOnce() async throws {

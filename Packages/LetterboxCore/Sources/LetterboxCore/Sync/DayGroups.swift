@@ -35,6 +35,9 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         }
     }
 
+    /// Today through Older, the groups a plain list uses.
+    public var isDay: Bool { self <= .older }
+
     public static func < (lhs: DayGroup, rhs: DayGroup) -> Bool { lhs.rawValue < rhs.rawValue }
 }
 

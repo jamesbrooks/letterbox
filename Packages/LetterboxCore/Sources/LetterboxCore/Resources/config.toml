@@ -66,6 +66,7 @@ archive = "ctrl+cmd+a"
 # labels = ["personal:Pull Requests", "work:PRs"]     # account id, a colon, then the Gmail label
 # lens = "pull-requests"                              # optional: one row per pull request, grouped by who it waits on
 # auto_archive = ["merged", "declined"]               # optional, needs lens: archive an item's emails when it gets there
+# order = "recent"                                    # optional, needs lens: newest update first by day, instead of "state" groups
 
 # [lenses]
 # inline = ["orders"]   # lenses whose state pill and card show in every mailbox; [] turns it off

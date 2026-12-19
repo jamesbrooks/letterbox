@@ -37,6 +37,11 @@ public enum LensKind: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// How a lens folder lists its items: grouped by who they wait on, or by their latest update; the config's `order` value.
+public enum LensOrder: String, CaseIterable, Sendable {
+    case state, recent
+}
+
 /// Where an item stands, folded from its events (and in L3 from live state).
 public enum LensState: String, Codable, Sendable, CaseIterable {
     case open, merged, declined, failing, passing, done

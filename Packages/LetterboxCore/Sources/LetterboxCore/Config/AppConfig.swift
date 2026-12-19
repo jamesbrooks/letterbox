@@ -106,6 +106,7 @@ public struct AppConfig: Equatable, Sendable {
         public var lens: LensKind?
         /// Item states that archive the item's emails when reached.
         public var autoArchive: [LensState] = []
+        public var order: LensOrder = .state
     }
 
     /// A label named in the config as `account:Label name`.

@@ -84,6 +84,8 @@ public struct ListRow: Identifiable, Equatable, Sendable {
     public var time: String
     public var group: DayGroup
     public var id: String { conversation.id }
+    /// A lens item that waits on you, in a list grouped by day, where no group header says so.
+    public var needsYou: Bool { group.isDay && conversation.lens?.needsYou == true }
     /// Distinct per section, so a row that moves between day groups gets a fresh view.
     public var viewID: String { "\(group.rawValue)/\(conversation.id)" }
 }
@@ -1016,13 +1018,14 @@ public final class MailStore {
         grouping.now = .now
         let label = grouping.timeLabeler()
         var newSections: [ListSection]
-        if lensRows != nil, let folder = lensFolder {
+        if lensRows != nil, let folder = lensFolder, folder.order == .state {
             let groups = Dictionary(grouping: local) { Self.lensGroup($0, folder: folder) }
             newSections = DayGrouping.lensGroups.compactMap { group in
                 groups[group].map { ListSection(group: group, rows: $0.map { ListRow(conversation: $0, time: label($0.date), group: group) }) }
             }
         } else {
-            newSections = grouping.sections(local, date: \.date).map { section in
+            let dated = lensRows != nil ? local.sorted { $0.date > $1.date } : local
+            newSections = grouping.sections(dated, date: \.date).map { section in
                 ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group) })
             }
         }

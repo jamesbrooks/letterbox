@@ -180,6 +180,8 @@ public struct LensItem: Sendable, Hashable, Identifiable {
     public var isUnread: Bool { events.contains(where: \.isUnread) }
     public var latest: Entry { events[events.count - 1] }
     public var date: Date { latest.date }
+    /// The item waits on you; the group says so in state order, a marker on the row in recent order.
+    public var needsYou: Bool { [.needsYou, .assignedToYou, .mentioned].contains(group) }
 
     /// The row's bold line.
     public var heading: String {
