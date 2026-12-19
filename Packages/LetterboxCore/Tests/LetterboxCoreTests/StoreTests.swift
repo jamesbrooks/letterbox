@@ -151,7 +151,7 @@ struct StoreTests {
         #expect(store.sections.flatMap(\.rows).map(\.conversation.count) == [1, 1])
         #expect(store.mailboxTitle == "Pull Requests")
         #expect(await waitUntil { store.unreadCount(labelID: "Label_9", accountID: "work") == 1 && store.unreadCount(labelID: "Label_4", accountID: "personal") == 1 })
-        #expect(store.unreadCount(folder) == 3, "each label counts its own unread conversations, as Gmail does")
+        #expect(await waitUntil { store.unreadCount(folder) == 3 }, "each label counts its own unread conversations, as Gmail does")
         #expect(store.unreadCount(labelID: "INBOX", accountID: "work") == nil)
         #expect(store.unreadCount(.inbox) == 0, "label counts never reach the Inbox badge")
         try services.cache.replaceLabels(FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "PRs")], for: "work")
