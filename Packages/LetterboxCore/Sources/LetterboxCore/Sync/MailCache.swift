@@ -95,7 +95,15 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         invite = try Self.json(row["invite"])
     }
 
-    private static let decoder = JSONDecoder()
+    /// Reads JSON columns with dates as GRDB writes them (milliseconds since 1970) or as the lens migrations did (seconds since 2001).
+    static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer().decode(Double.self)
+            return value > 1e11 ? Date(timeIntervalSince1970: value / 1000) : Date(timeIntervalSinceReferenceDate: value)
+        }
+        return decoder
+    }()
 
     private static func json<T: Decodable>(_ text: String?) throws -> T? {
         guard let text else { return nil }
