@@ -4,11 +4,6 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
     case today, yesterday, previous7Days, previous30Days, older
     /// Search results Gmail found beyond the cache; not a day group, but listed after them under its own header.
     case gmailResults
-    /// A lens folder's groups, in place of days.
-    case needsYou, waitingOnOthers, doneThisWeek, doneEarlier, otherMail
-    case builds, failing, passing, assignedToYou, otherOpen
-    case onTheWay, orderPlaced
-    case mentioned, digests
 
     public var title: String {
         switch self {
@@ -18,25 +13,8 @@ public enum DayGroup: Int, CaseIterable, Sendable, Comparable {
         case .previous30Days: "Previous 30 Days"
         case .older: "Older"
         case .gmailResults: "Older results"
-        case .needsYou: "Needs You"
-        case .waitingOnOthers: "Waiting on Others"
-        case .doneThisWeek: "Done This Week"
-        case .doneEarlier: "Done Earlier"
-        case .otherMail: "Other Mail"
-        case .builds: "Builds"
-        case .failing: "Failing"
-        case .passing: "Passing"
-        case .assignedToYou: "Assigned to You"
-        case .otherOpen: "Other Open"
-        case .onTheWay: "On the Way"
-        case .orderPlaced: "Ordered"
-        case .mentioned: "Mentioned"
-        case .digests: "Digests"
         }
     }
-
-    /// Today through Older, the groups a plain list uses.
-    public var isDay: Bool { self <= .older }
 
     public static func < (lhs: DayGroup, rhs: DayGroup) -> Bool { lhs.rawValue < rhs.rawValue }
 }
@@ -72,8 +50,6 @@ public struct DayGrouping: Sendable {
         return DayGroup.allCases.compactMap { group in grouped[group].map { (group, $0) } }
     }
 
-    public static let lensGroups: [DayGroup] = [.needsYou, .waitingOnOthers, .assignedToYou, .mentioned, .otherOpen, .onTheWay, .orderPlaced, .failing, .passing, .doneThisWeek, .doneEarlier, .builds, .digests, .otherMail]
-
     public func timeLabel(for date: Date) -> String {
         timeLabeler()(date)
     }
@@ -88,7 +64,7 @@ public struct DayGrouping: Sendable {
             case .today: time.string(from: date)
             case .yesterday: "Yesterday"
             case .previous7Days: weekday.string(from: date)
-            default: short.string(from: date)
+            case .previous30Days, .older, .gmailResults: short.string(from: date)
             }
         }
     }

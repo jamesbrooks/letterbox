@@ -19,25 +19,8 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
     public var rfcMessageID: String?
     /// The message is `multipart/mixed`, which is how Gmail's metadata shows real attachments.
     public var hasAttachment = false
-    public var listUnsubscribe: String?
-    public var listUnsubscribePost: String?
-    public var listID: String?
-    /// A one-time code found in the subject, snippet or body, without spaces.
-    public var code: String?
-    /// The one sign-in link found in the body.
-    public var signInLink: String?
-    /// The lens item this message is about, such as `bitbucket:team/repo#482`.
-    public var lensKey: String?
-    public var lensEvent: LensEvent?
-    /// The calendar invite in the body, once the body has been fetched.
-    public var invite: Invite?
 
     public var id: String { "\(accountID)/\(messageID)" }
-    /// Mail with a code or sign-in link, which nothing should archive automatically.
-    public var hasCode: Bool { code != nil || signInLink != nil }
-    public var unsubscribe: ListUnsubscribe? { ListUnsubscribe(header: listUnsubscribe, post: listUnsubscribePost) }
-    /// The list this message belongs to for unsubscribing: its `List-Id`, else its sender.
-    public var listKey: String { ListUnsubscribe.key(listID: listID, fromAddress: fromAddress) }
     public var isUnread: Bool { labelIDs.contains("UNREAD") }
     public func has(_ label: String) -> Bool { labelIDs.contains(label) }
 
@@ -59,14 +42,6 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         rfcMessageID = headers?.header("Message-ID")
         let type = headers?.mimeType ?? headers?.header("Content-Type") ?? ""
         hasAttachment = type.lowercased().hasPrefix("multipart/mixed")
-        listUnsubscribe = headers?.header("List-Unsubscribe")
-        listUnsubscribePost = headers?.header("List-Unsubscribe-Post")
-        listID = headers?.header("List-Id")
-        if !labelIDs.contains("SENT") && !labelIDs.contains("DRAFT") {
-            code = CodeDetector.code(in: subject) ?? CodeDetector.code(in: snippet)
-        }
-        lensEvent = Lenses.event(for: self)
-        lensKey = lensEvent?.key
     }
 
     /// Decoded by hand, since the whole cache is re-read on every change and Codable decoding is slow.
@@ -85,25 +60,9 @@ public struct CachedMessage: Codable, Sendable, Equatable, Hashable, Identifiabl
         fromAddress = row["fromAddress"]
         rfcMessageID = row["rfcMessageID"]
         hasAttachment = row["hasAttachment"] ?? false
-        listUnsubscribe = row["listUnsubscribe"]
-        listUnsubscribePost = row["listUnsubscribePost"]
-        listID = row["listID"]
-        code = row["code"]
-        signInLink = row["signInLink"]
-        lensKey = row["lensKey"]
-        lensEvent = lensKey == nil ? nil : try Self.json(row["lensEvent"])
-        invite = try Self.json(row["invite"])
     }
 
-    /// Reads JSON columns with dates as GRDB writes them (milliseconds since 1970) or as the lens migrations did (seconds since 2001).
-    static let decoder: JSONDecoder = {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let value = try decoder.singleValueContainer().decode(Double.self)
-            return value > 1e11 ? Date(timeIntervalSince1970: value / 1000) : Date(timeIntervalSinceReferenceDate: value)
-        }
-        return decoder
-    }()
+    private static let decoder = JSONDecoder()
 
     private static func json<T: Decodable>(_ text: String?) throws -> T? {
         guard let text else { return nil }
@@ -203,6 +162,11 @@ public final class MailCache: Sendable {
 
     public init(writer: any DatabaseWriter) throws {
         self.writer = writer
+        let known = Set(Self.migrator.migrations)
+        if try writer.read({ try !Self.migrator.appliedIdentifiers($0).isSubset(of: known) }) {
+            // A newer build migrated this cache; it only holds copies of Gmail, so start again.
+            try writer.erase()
+        }
         try Self.migrator.migrate(writer)
     }
 
@@ -221,7 +185,7 @@ public final class MailCache: Sendable {
         URL.applicationSupportDirectory.appending(path: "Letterbox/cache.sqlite")
     }
 
-    static var migrator: DatabaseMigrator {
+    private static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("v1") { db in
             try db.create(table: "syncState") { t in
@@ -324,54 +288,6 @@ public final class MailCache: Sendable {
         }
         migrator.registerMigration("v9-label-total") { db in
             try db.alter(table: "label") { t in t.add(column: "threadsTotal", .integer) }
-        }
-        migrator.registerMigration("v10-lists-and-codes") { db in
-            try db.alter(table: "message") { t in
-                t.add(column: "listUnsubscribe", .text)
-                t.add(column: "listUnsubscribePost", .text)
-                t.add(column: "listID", .text)
-                t.add(column: "code", .text)
-                t.add(column: "signInLink", .text)
-            }
-            try db.create(table: "unsubscribed") { t in
-                t.primaryKey("listKey", .text)
-                t.column("date", .datetime).notNull()
-                t.column("method", .text).notNull()
-            }
-            let rows = try Row.fetchAll(db, sql: "SELECT rowid, subject, snippet FROM message WHERE labelIDs NOT LIKE '%\"SENT\"%' AND labelIDs NOT LIKE '%\"DRAFT\"%'")
-            for row in rows {
-                guard let code = CodeDetector.code(in: row["subject"]) ?? CodeDetector.code(in: row["snippet"]) else { continue }
-                try db.execute(sql: "UPDATE message SET code = ? WHERE rowid = ?", arguments: [code, row["rowid"] as Int64])
-            }
-        }
-        migrator.registerMigration("v11-recheck-codes") { db in
-            let rows = try Row.fetchAll(db, sql: "SELECT rowid, subject, snippet FROM message WHERE code IS NOT NULL")
-            for row in rows {
-                let code = CodeDetector.code(in: row["subject"]) ?? CodeDetector.code(in: row["snippet"])
-                try db.execute(sql: "UPDATE message SET code = ? WHERE rowid = ?", arguments: [code, row["rowid"] as Int64])
-            }
-        }
-        migrator.registerMigration("v12-lenses") { db in
-            try createLenses(db)
-        }
-        // One window refresh so caches with labels gone stale before the kept-thread refetch catch up.
-        migrator.registerMigration("v13-refresh-stale-labels") { db in
-            try db.execute(sql: "UPDATE syncState SET historyID = NULL")
-        }
-        migrator.registerMigration("v14-lens-live") { db in
-            try addLensLive(db)
-        }
-        migrator.registerMigration("v15-builds-and-jira") { db in
-            try addBuildsAndJira(db)
-        }
-        migrator.registerMigration("v16-orders-and-invites") { db in
-            try addOrdersAndInvites(db)
-        }
-        migrator.registerMigration("v17-tasks-lens") { db in
-            try addTasks(db)
-        }
-        migrator.registerMigration("v18-ai") { db in
-            try createAI(db)
         }
         return migrator
     }
@@ -501,10 +417,8 @@ public final class MailCache: Sendable {
 
     public func replaceThreads(_ threads: [GmailThread], for accountID: String) throws {
         try writer.write { db in
-            var keys = Set<String>()
-            for thread in threads { keys.formUnion(try Self.replaceThread(thread, accountID: accountID, db: db)) }
+            for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
             try Self.overlayPending(db, accountID: accountID)
-            try Self.refreshLensItems(db, keys: keys)
         }
     }
 
@@ -512,12 +426,10 @@ public final class MailCache: Sendable {
     public func replaceThreads(byAccount: [String: [GmailThread]]) throws {
         guard byAccount.values.contains(where: { !$0.isEmpty }) else { return }
         try writer.write { db in
-            var keys = Set<String>()
             for (accountID, threads) in byAccount where !threads.isEmpty {
-                for thread in threads { keys.formUnion(try Self.replaceThread(thread, accountID: accountID, db: db)) }
+                for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
                 try Self.overlayPending(db, accountID: accountID)
             }
-            try Self.refreshLensItems(db, keys: keys)
         }
     }
 
@@ -549,10 +461,8 @@ public final class MailCache: Sendable {
             }
             guard !messageIDs.isEmpty || !threads.isEmpty else { return }
             try CachedMessage.filter(Column("accountID") == accountID && messageIDs.contains(Column("messageID"))).deleteAll(db)
-            var keys = Set<String>()
-            for thread in threads { keys.formUnion(try Self.replaceThread(thread, accountID: accountID, db: db)) }
+            for thread in threads { try Self.replaceThread(thread, accountID: accountID, db: db) }
             try Self.overlayPending(db, accountID: accountID)
-            try Self.refreshLensItems(db, keys: keys)
         }
     }
 
@@ -563,10 +473,9 @@ public final class MailCache: Sendable {
         }
     }
 
-    /// Returns the lens items the thread's messages belong to.
-    private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws -> Set<String> {
+    private static func replaceThread(_ thread: GmailThread, accountID: String, db: Database) throws {
         if let cached = try ThreadRecord.fetchOne(db, key: ["accountID": accountID, "threadID": thread.id])?.historyID,
-           isOlder(thread.historyId, than: cached) { return [] }
+           isOlder(thread.historyId, than: cached) { return }
         let messages = thread.messages ?? []
         let ids = messages.map(\.id)
         try CachedMessage
@@ -574,38 +483,10 @@ public final class MailCache: Sendable {
             .deleteAll(db)
         if messages.isEmpty {
             try ThreadRecord.deleteOne(db, key: ["accountID": accountID, "threadID": thread.id])
-            return []
+            return
         }
-        let found = try CachedMessage.filter(Column("accountID") == accountID && Column("threadID") == thread.id
-            && (Column("code") != nil || Column("signInLink") != nil || Column("invite") != nil || Column("lensKey").like("order:%") || Column("lensKey").like("asana:%"))).fetchAll(db)
-        let earlier = Dictionary(found.map { ($0.messageID, $0) }, uniquingKeysWith: { a, _ in a })
-        var keys = Set<String>()
-        for message in messages {
-            var cached = CachedMessage(accountID: accountID, message: message)
-            if let kept = earlier[message.id] {
-                cached.code = cached.code ?? kept.code
-                cached.signInLink = cached.signInLink ?? kept.signInLink
-                cached.invite = kept.invite
-                if kept.lensEvent?.order?.fromBody == true, cached.lensEvent.map({ $0.lens == .orders }) ?? true {
-                    cached.lensEvent = kept.lensEvent
-                    cached.lensKey = kept.lensKey
-                }
-                if kept.lensEvent?.task?.fromBody == true, cached.lensEvent?.provider == .asana {
-                    cached.lensEvent = kept.lensEvent
-                    cached.lensKey = kept.lensKey
-                }
-            }
-            if let event = cached.lensEvent, event.provider == .asana, let key = try adoptedTaskKey(db, event: event) {
-                cached.lensKey = key
-            }
-            if let event = cached.lensEvent, event.lens == .orders, event.order?.number == nil, let key = try adoptedOrderKey(db, event: event) {
-                cached.lensKey = key
-            }
-            try cached.save(db)
-            if let key = cached.lensKey { keys.insert(key) }
-        }
+        for message in messages { try CachedMessage(accountID: accountID, message: message).save(db) }
         try db.execute(sql: "INSERT INTO thread(accountID, threadID, historyID) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET historyID = excluded.historyID", arguments: [accountID, thread.id, thread.historyId])
-        return keys
     }
 
     /// Whether Gmail history id `a` is older than `b`; a missing or non-numeric id never counts as older.

@@ -25,20 +25,14 @@ struct ConversationView: View {
     nonisolated static let space = "conversation"
 
     var body: some View {
-        stack
+        switch reader.presentation {
+        case .mailStack: stack
+        }
     }
 
     private var stack: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: isThread ? 10 : 16) {
-                if let item = reader.presentation.lensItem {
-                    LensCard(item: item, model: model)
-                        .padding(.top, 18)
-                }
-                if let summary = model?.summary, summary.state != .hidden {
-                    SummaryStrip(summary: summary)
-                        .padding(.top, 18)
-                }
                 Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(theme.color(.secondaryText))
@@ -90,17 +84,6 @@ struct ConversationView: View {
             scroll(to: request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
-        .onChange(of: summaryRow, initial: true) { _, _ in model?.summary.show(summaryConversation) }
-    }
-
-    /// The open thread's live row, so the summary follows new messages; the snapshot the reader opened if the row has gone.
-    private var summaryConversation: Conversation? {
-        guard let opened = reader.conversation else { return nil }
-        return model?.mail.conversation(id: opened.id) ?? opened
-    }
-
-    private var summaryRow: String {
-        summaryConversation.map { "\($0.id)|\($0.message.messageID)|\($0.count)" } ?? ""
     }
 
     private func contains(_ id: String) -> Bool { reader.messages.contains { $0.messageID == id } }
@@ -190,19 +173,6 @@ private struct MessageCard: View {
                 DraftBar { model?.editDraft(message) }
                     .padding(.top, 12)
             }
-            let banners = reader.banners(for: message)
-            if banners.code != nil || banners.signInLink != nil {
-                CodeBar(banners: banners)
-                    .padding(.top, 12)
-            }
-            if let invite = banners.invite {
-                InviteBar(invite: invite, clashes: banners.clashes, message: message, reader: reader)
-                    .padding(.top, 12)
-            }
-            if banners.unsubscribe != nil {
-                ListBar(message: message, banners: banners, reader: reader, model: model)
-                    .padding(.top, 12)
-            }
             let body = reader.bodies[message.messageID]
             if body?.loaded?.rendered.blockedRemoteContent == true {
                 RemoteImagesBar(reader: reader, message: message)
@@ -254,10 +224,10 @@ private struct MessageCard: View {
     }
 
     /// The query and current match for a plain-text body while the find bar is open.
-    private var plainFind: (needles: [String], current: Int?)? {
-        guard let find = model?.find, find.isOpen, !find.needles.isEmpty else { return nil }
+    private var plainFind: (query: String, current: Int?)? {
+        guard let find = model?.find, find.isOpen, !find.query.isEmpty else { return nil }
         let match = find.currentMatch
-        return (find.needles, match?.messageID == message.messageID ? match?.index : nil)
+        return (find.query, match?.messageID == message.messageID ? match?.index : nil)
     }
 
     @ViewBuilder private func content(_ body: CardBody?) -> some View {
@@ -300,7 +270,7 @@ private struct MessageCard: View {
 private struct PlainTextBody: View {
     @Environment(\.theme) private var theme
     let lines: [PlainTextLine]
-    let find: (needles: [String], current: Int?)?
+    let find: (query: String, current: Int?)?
 
     var body: some View {
         Text(attributed)
@@ -323,7 +293,7 @@ private struct PlainTextBody: View {
         }
         guard let find else { return result }
         let text = String(result.characters)
-        for (index, range) in FindText.ranges(of: find.needles, in: text).enumerated() {
+        for (index, range) in FindText.ranges(of: find.query, in: text).enumerated() {
             guard let found = Range(range, in: result) else { continue }
             result[found].backgroundColor = index == find.current ? .yellow : Color(white: 0.84)
             result[found].foregroundColor = .black
@@ -407,521 +377,6 @@ private struct Avatar: View {
     private var initials: String {
         let words = name.filter { $0.isLetter || $0 == " " }.split(separator: " ").prefix(2)
         return words.compactMap(\.first).map(String.init).joined().uppercased()
-    }
-}
-
-/// Mail's mailing list banner: unsubscribe, then offer to archive the rest of the list.
-private struct ListBar: View {
-    @Environment(\.theme) private var theme
-    let message: CachedMessage
-    let banners: MessageBanners
-    let reader: ReaderStore
-    let model: AppModel?
-    @State private var confirming = false
-    @State private var working = false
-    @State private var problem: String?
-
-    var body: some View {
-        BannerBar {
-            Image(systemName: "envelope.badge")
-                .foregroundStyle(theme.color(.secondaryText))
-            Text(problem ?? status)
-                .foregroundStyle(problem == nil ? theme.color(.secondaryText) : Metrics.flag)
-                .lineLimit(2)
-            Spacer(minLength: 0)
-            if working {
-                ProgressView().controlSize(.small)
-            } else if justLeft {
-                let count = model?.mail.listConversations(banners.listKey).count ?? 0
-                if count > 0 {
-                    BannerButton(title: count == 1 ? "Archive 1 Message" : "Archive \(count) Messages", systemImage: "archivebox") {
-                        model?.archiveList(banners.listKey)
-                    }
-                    .help("Archive the conversations from \(banners.listName) in your Inbox")
-                }
-            } else {
-                BannerButton(title: "Unsubscribe", systemImage: nil) {
-                    if banners.unsubscribe?.needsConfirmation == true { confirming = true } else { run() }
-                }
-            }
-        }
-        .confirmationDialog("Unsubscribe from \(banners.listName)?", isPresented: $confirming) {
-            Button("Unsubscribe") { run() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(confirmation)
-        }
-    }
-
-    private var justLeft: Bool { reader.unsubscribedThisSession(banners.listKey) }
-
-    private var status: String {
-        guard let record = banners.unsubscribed else { return "This message is from a mailing list." }
-        if justLeft { return record.method == .web ? "Opened the unsubscribe page." : "Unsubscribed." }
-        return "You unsubscribed on \(record.date.formatted(.dateTime.day().month(.abbreviated)))."
-    }
-
-    private var confirmation: String {
-        if case .mail(let mail) = banners.unsubscribe?.method {
-            return "Letterbox will send an unsubscribe message to \(mail.to.joined(separator: ", "))."
-        }
-        return "Letterbox will ask the list to stop sending you mail."
-    }
-
-    private func run() {
-        working = true
-        problem = nil
-        Task {
-            problem = await model?.unsubscribe(from: message)
-            working = false
-        }
-    }
-}
-
-/// The thread's TL;DR from Claude: up to three lines, a Summarise button in click mode, or why it couldn't.
-private struct SummaryStrip: View {
-    @Environment(\.theme) private var theme
-    let summary: SummaryStore
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                Text("Summary")
-                    .font(.system(size: 12, weight: .semibold))
-                if summary.state == .working {
-                    ProgressView().controlSize(.mini)
-                }
-                Spacer(minLength: 0)
-                switch summary.state {
-                case .offer:
-                    BannerButton(title: "Summarise", systemImage: nil) { summary.summarise() }
-                        .help("Ask Claude for a short summary of this conversation")
-                case .failed:
-                    BannerButton(title: "Try Again", systemImage: nil) { summary.summarise() }
-                default:
-                    EmptyView()
-                }
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(theme.color(.secondaryText))
-            switch summary.state {
-            case .done(let result):
-                ForEach(Array(result.lines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 13))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                }
-            case .failed(let error):
-                Text(error.reason)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Metrics.flag)
-            default:
-                EmptyView()
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("summary")
-    }
-}
-
-/// A lens item's state above its emails: pill, where it lives, title, live review and build state, a timeline from the emails, and its actions.
-private struct LensCard: View {
-    @Environment(\.theme) private var theme
-    let item: LensItem
-    let model: AppModel?
-
-    var body: some View {
-        let item = model?.mail.current(self.item) ?? self.item
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                LensPill(item: item)
-                Text(place(item))
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.color(.secondaryText))
-                    .textSelection(.enabled)
-                if item.live?.isDraft == true {
-                    Text("Draft")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(theme.color(.secondaryText))
-                }
-                Spacer(minLength: 0)
-            }
-            Text(item.lens == .builds || item.lens == .orders ? item.detailLine : item.provider == .asana ? item.heading : item.title)
-                .font(.system(size: 15, weight: .semibold))
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-            if item.lens == .tasks, !item.isDigest {
-                HStack(spacing: 14) {
-                    Label(item.assigneeLine ?? "Assignee not in the emails", systemImage: "person")
-                    if let due = item.dueLine {
-                        Label(due, systemImage: "calendar")
-                    }
-                }
-                .font(.system(size: 12))
-                .foregroundStyle(theme.color(.secondaryText))
-            }
-            if item.lens == .orders {
-                OrderDetails(item: item)
-            }
-            if let live = item.live {
-                LiveDetails(live: live, state: item.state, provider: item.provider)
-            }
-            if item.lens == .pullRequests, let notice = model?.mail.liveNotices[item.provider] {
-                Label(notice, systemImage: "info.circle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(item.timeline) { entry in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Circle()
-                            .fill(entry.isUnread ? theme.color(.accent) : theme.color(.divider))
-                            .frame(width: 6, height: 6)
-                        Text(entry.text)
-                            .font(.system(size: 12, weight: entry.isUnread ? .semibold : .regular))
-                        Spacer(minLength: 8)
-                        Text(entry.date.formatted(.dateTime.day().month(.abbreviated).hour().minute()))
-                            .font(.system(size: 11))
-                            .foregroundStyle(theme.color(.secondaryText))
-                    }
-                }
-            }
-            HStack(spacing: 8) {
-                if item.lens == .orders {
-                    if let url = item.order?.trackingURL.flatMap(URL.init(string:)) {
-                        BannerButton(title: "Track Package", systemImage: "shippingbox") { NSWorkspace.shared.open(url) }
-                            .help(url.absoluteString)
-                    }
-                    if let url = item.order?.orderURL.flatMap(URL.init(string:)) {
-                        BannerButton(title: "Open Order", systemImage: "arrow.up.right.square") { NSWorkspace.shared.open(url) }
-                            .help(url.absoluteString)
-                    }
-                } else if let url = item.url {
-                    BannerButton(title: "Open in \(item.provider.name)", systemImage: "arrow.up.right.square") {
-                        NSWorkspace.shared.open(url)
-                    }
-                    .help(url.absoluteString)
-                }
-                BannerButton(title: "Archive All", systemImage: "archivebox") {
-                    model?.archive(item)
-                }
-                .help("Archive all \(item.emailCount) emails about this \(item.noun)")
-                Spacer(minLength: 0)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.color(.searchField).opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(item.stateTitle) \(item.noun) \(item.heading)")
-        .task(id: item.key) { if item.lens == .pullRequests { model?.mail.refreshLive(item) } }
-    }
-
-    /// "team/repo #12", "team/repo · main on Bitbucket", "HB-12 · example.atlassian.net", "Asana · Website".
-    private func place(_ item: LensItem) -> String {
-        switch item.lens {
-        case .pullRequests: "\(item.repo) #\(item.number)"
-        case .builds: "\(item.repo) · \(item.branch ?? "") on \(item.provider.name)"
-        case .tasks: item.provider == .asana ? ["Asana", item.task?.project].compactMap { $0 }.joined(separator: " · ") : "\(item.issue ?? "") · \(item.repo)"
-        case .orders: [item.heading, item.order?.numberLine].compactMap { $0 }.joined(separator: " · ")
-        }
-    }
-}
-
-/// When an order arrives or arrived, and who carries it.
-private struct OrderDetails: View {
-    @Environment(\.theme) private var theme
-    let item: LensItem
-
-    var body: some View {
-        let lines = [item.arrivalLine(now: .now), item.order?.carrier.map { "With \($0)" }].compactMap { $0 }
-        if !lines.isEmpty {
-            Label(lines.joined(separator: " · "), systemImage: item.state == .delivered ? "checkmark.circle" : "calendar")
-                .font(.system(size: 12))
-                .foregroundStyle(theme.color(.secondaryText))
-        }
-    }
-}
-
-/// A calendar invite in the message: when, where, who, whether it changed, what it clashes with, and a way into Calendar.
-private struct InviteBar: View {
-    @Environment(\.theme) private var theme
-    let invite: Invite
-    let clashes: [Invite]
-    let message: CachedMessage
-    let reader: ReaderStore
-    @State private var problem: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: invite.isCancelled ? "calendar.badge.minus" : "calendar")
-                    .foregroundStyle(theme.color(.secondaryText))
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        if let badge {
-                            Text(badge)
-                                .font(.system(size: 11, weight: .semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .foregroundStyle(.white)
-                                .background(invite.isCancelled ? LensPill.colour(.declined) : theme.color(.accent), in: Capsule())
-                        }
-                        Text(invite.summary.isEmpty ? "Event" : invite.summary)
-                            .font(.system(size: 12, weight: .semibold))
-                            .strikethrough(invite.isCancelled)
-                    }
-                    Text(invite.when())
-                        .textSelection(.enabled)
-                    if let location = invite.location {
-                        Text(location)
-                            .foregroundStyle(theme.color(.secondaryText))
-                            .lineLimit(2)
-                            .textSelection(.enabled)
-                    }
-                    if let people {
-                        Text(people)
-                            .foregroundStyle(theme.color(.secondaryText))
-                    }
-                    ForEach(clashes, id: \.self) { clash in
-                        Label("Clashes with \(clash.summary.isEmpty ? "another event" : clash.summary), \(clash.when())", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(Color.orange)
-                    }
-                    if let problem {
-                        Text(problem).foregroundStyle(Metrics.flag)
-                    }
-                }
-                Spacer(minLength: 0)
-                BannerButton(title: "Open in Calendar", systemImage: "calendar.badge.plus") { open() }
-                    .help("Open the invite in Calendar to answer it")
-            }
-        }
-        .font(.system(size: 12))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 7))
-        .accessibilityElement(children: .combine)
-    }
-
-    private var badge: String? {
-        if invite.isCancelled { return "Cancelled" }
-        if invite.isReply { return "Reply" }
-        if invite.isUpdate { return "Updated" }
-        return nil
-    }
-
-    /// "Organised by Mia Torres · 4 people · Repeats weekly", or for a reply who answered.
-    private var people: String? {
-        if invite.isReply, let attendee = invite.attendees.first {
-            let answer = switch attendee.status {
-            case "ACCEPTED": "accepted"
-            case "DECLINED": "declined"
-            case "TENTATIVE": "said maybe"
-            default: "replied"
-            }
-            return "\(attendee.displayName) \(answer)"
-        }
-        var parts: [String] = []
-        if let organizer = invite.organizer { parts.append("Organised by \(organizer.displayName)") }
-        if !invite.attendees.isEmpty { parts.append(invite.attendees.count == 1 ? "1 person invited" : "\(invite.attendees.count) people invited") }
-        if let repeats = invite.repeats { parts.append(repeats == "YES" ? "Repeats" : "Repeats \(repeats.lowercased())") }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private func open() {
-        problem = nil
-        Task {
-            do {
-                NSWorkspace.shared.open(try await reader.inviteFile(for: message))
-            } catch {
-                problem = "Couldn't open the invite: \(error.localizedDescription)"
-            }
-        }
-    }
-}
-
-/// What Bitbucket or GitHub last said: branches, reviewers with their verdicts, build, mergeability and who closed it.
-private struct LiveDetails: View {
-    @Environment(\.theme) private var theme
-    let live: LivePullRequest
-    let state: LensState
-    let provider: LensProvider
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.triangle.branch")
-                Text("\(live.source) → \(live.destination)")
-                    .font(.system(size: 11).monospaced())
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(theme.color(.secondaryText))
-            HStack(spacing: 10) {
-                if !live.reviewers.isEmpty {
-                    HStack(spacing: 4) {
-                        ForEach(live.reviewers, id: \.name) { ReviewerBadge(reviewer: $0) }
-                    }
-                }
-                if let build = live.build { buildLabel(build) }
-                if state == .open, let mergeable = live.mergeable { mergeLabel(mergeable) }
-                Spacer(minLength: 0)
-            }
-            if let closedBy = live.closedBy {
-                Text("\(state == .merged ? "Merged" : "\(provider == .github ? "Closed" : "Declined")") by \(closedBy)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-        }
-    }
-
-    private func buildLabel(_ build: LivePullRequest.Build) -> some View {
-        let (title, image, colour): (String, String, Color) = switch build {
-        case .passed: ("Build passed", "checkmark.circle.fill", LensPill.colour(.open))
-        case .failed: ("Build failed", "xmark.circle.fill", LensPill.colour(.declined))
-        case .running: ("Building", "clock", theme.color(.secondaryText))
-        }
-        return Label(title, systemImage: image)
-            .font(.system(size: 11))
-            .foregroundStyle(colour)
-    }
-
-    @ViewBuilder
-    private func mergeLabel(_ mergeable: LivePullRequest.Mergeable) -> some View {
-        switch mergeable {
-        case .conflict: Label("Conflicts", systemImage: "exclamationmark.triangle.fill").foregroundStyle(LensPill.colour(.declined)).font(.system(size: 11))
-        case .behind: Label("Behind \(live.destination)", systemImage: "arrow.down.circle").foregroundStyle(theme.color(.secondaryText)).font(.system(size: 11))
-        case .blocked: Label("Blocked", systemImage: "lock").foregroundStyle(theme.color(.secondaryText)).font(.system(size: 11))
-        case .clean: Label("Ready to merge", systemImage: "checkmark").foregroundStyle(LensPill.colour(.open)).font(.system(size: 11))
-        }
-    }
-}
-
-/// A reviewer's initials with a tick for approved or a mark for changes requested.
-private struct ReviewerBadge: View {
-    @Environment(\.theme) private var theme
-    let reviewer: LivePullRequest.Reviewer
-
-    var body: some View {
-        Text(reviewer.initials)
-            .font(.system(size: 9, weight: .semibold))
-            .frame(width: 22, height: 22)
-            .background(theme.color(.searchField), in: Circle())
-            .overlay(Circle().stroke(reviewer.isMe ? theme.color(.accent) : theme.color(.divider), lineWidth: 1))
-            .overlay(alignment: .bottomTrailing) {
-                switch reviewer.verdict {
-                case .approved: badge("checkmark", LensPill.colour(.open))
-                case .changesRequested: badge("exclamationmark", Color.orange)
-                case .none: EmptyView()
-                }
-            }
-            .help(help)
-            .accessibilityLabel(help)
-    }
-
-    private var help: String {
-        switch reviewer.verdict {
-        case .approved: "\(reviewer.name) approved"
-        case .changesRequested: "\(reviewer.name) requested changes"
-        case .none: reviewer.requested ? "\(reviewer.name) hasn't reviewed yet" : reviewer.name
-        }
-    }
-
-    private func badge(_ image: String, _ colour: Color) -> some View {
-        Image(systemName: image)
-            .font(.system(size: 7, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: 11, height: 11)
-            .background(colour, in: Circle())
-            .offset(x: 3, y: 3)
-    }
-}
-
-/// A code or sign-in link found in the message, ready to copy.
-private struct CodeBar: View {
-    @Environment(\.theme) private var theme
-    let banners: MessageBanners
-    @State private var copied = false
-
-    var body: some View {
-        BannerBar {
-            Image(systemName: banners.code == nil ? "link" : "key")
-                .foregroundStyle(theme.color(.secondaryText))
-            if let code = banners.code {
-                Text("Code")
-                    .foregroundStyle(theme.color(.secondaryText))
-                Text(CodeDetector.display(code))
-                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                    .textSelection(.enabled)
-            } else {
-                Text("Sign-in link")
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-            Spacer(minLength: 0)
-            BannerButton(title: copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                Pasteboard.copy(banners.code ?? banners.signInLink?.absoluteString ?? "")
-                copied = true
-                Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    copied = false
-                }
-            }
-            .help(banners.code == nil ? "Copy the sign-in link" : "Copy the code")
-            if banners.code == nil, let link = banners.signInLink {
-                BannerButton(title: "Open", systemImage: "safari") { NSWorkspace.shared.open(link) }
-                    .help(link.absoluteString)
-            }
-        }
-    }
-}
-
-/// The rounded strip the draft, list and code bars share.
-private struct BannerBar<Content: View>: View {
-    @Environment(\.theme) private var theme
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        HStack(spacing: 8) { content }
-            .font(.system(size: 12))
-            .padding(.horizontal, 12)
-            .frame(minHeight: 34)
-            .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 7))
-    }
-}
-
-private struct BannerButton: View {
-    @Environment(\.theme) private var theme
-    let title: String
-    let systemImage: String?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if let systemImage { Label(title, systemImage: systemImage) } else { Text(title) }
-            }
-            .font(.system(size: 12))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-enum Pasteboard {
-    static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 

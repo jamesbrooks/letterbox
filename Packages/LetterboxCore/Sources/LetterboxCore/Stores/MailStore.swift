@@ -73,7 +73,7 @@ extension AppConfig.Folder {
         let found = labels(in: accounts)
         switch found.count {
         case 0: return nil
-        case 1 where lens == nil: return LabelNames.selection(for: found[0].label, accountID: found[0].accountID)
+        case 1: return LabelNames.selection(for: found[0].label, accountID: found[0].accountID)
         default: return .folder(name, found)
         }
     }
@@ -169,7 +169,7 @@ public final class MailStore {
 
     @ObservationIgnored var config = AppConfig()
     @ObservationIgnored private var grouping = DayGrouping()
-    @ObservationIgnored var labelMessages: [CachedMessage] = []
+    @ObservationIgnored private var labelMessages: [CachedMessage] = []
     @ObservationIgnored private var labelFetch: [AccountLabel: (done: Int, total: Int)] = [:]
     @ObservationIgnored private var pinnedByAccount: [String: Set<String>] = [:]
     @ObservationIgnored private var observation: Task<Void, Never>?
@@ -191,12 +191,6 @@ public final class MailStore {
     @ObservationIgnored private var outboxObservation: Task<Void, Never>?
     @ObservationIgnored private var undoTimer: Task<Void, Never>?
     @ObservationIgnored private var contactsTimer: Task<Void, Never>?
-    /// Lens items auto-archive has queued and not yet recorded.
-    @ObservationIgnored var autoArchiving: Set<String> = []
-    /// Messages read ahead this session, so each body is fetched once.
-    @ObservationIgnored var readAhead: Set<String> = []
-    /// Why live pull request state can't be had, per service, for the lens card.
-    public internal(set) var liveNotices: [LensProvider: String] = [:]
 
     public init(services: MailServices?, pullsPubSub: Bool = true) {
         self.services = services
@@ -215,7 +209,6 @@ public final class MailStore {
             try? await services.outbox.recover()
         }
         observeOutbox(services)
-        observeLiveNotices(services)
         let cache = services.cache
         Task.detached(priority: .background) {
             while ((try? cache.indexBodiesWithoutText()) ?? 0) > 0 {}
@@ -228,7 +221,7 @@ public final class MailStore {
         let accountsChanged = config.accounts.map(\.id) != self.config.accounts.map(\.id) || config.accounts.map(\.gmail) != self.config.accounts.map(\.gmail)
         let pollChanged = config.sync.pollMinutes != self.config.sync.pollMinutes
         self.config = config
-        let liveChanged = services?.setConfig(config) ?? []
+        services?.setConfig(config)
         services?.setBodyLimit(megabytes: config.sync.bodyCacheMB)
         services?.setLoadsRemoteImages(config.reader.loadRemoteImages)
         if accountsChanged || accounts.isEmpty {
@@ -251,7 +244,6 @@ public final class MailStore {
         if pollChanged || poller == nil { startPolling() }
         updatePinnedLabels()
         configurePush()
-        if !liveChanged.isEmpty { liveAccessChanged(liveChanged) }
     }
 
     private func startObserving() {
@@ -260,21 +252,17 @@ public final class MailStore {
         let ids = config.accounts.map(\.id)
         observeUnread(services, ids: ids)
         let observation = ValueObservation
-            .tracking { db in (try MailCache.messagesRequest(ids).fetchAll(db), try MailCache.lensRecords(db)) }
-            .map { MailSnapshot(messages: $0.0, lensRecords: $0.1) }
+            .tracking { db in try MailCache.messagesRequest(ids).fetchAll(db) }
+            .map { MailSnapshot(messages: $0) }
         self.observation = Task { [weak self] in
             do {
                 for try await snapshot in observation.values(in: services.cache.writer) {
                     guard let self else { return }
                     let started = ContinuousClock.now
-                    let newMail = self.hasLoadedCache ? Self.lensKeysWithNewMail(old: self.snapshot.lensRecords, new: snapshot.lensRecords) : []
                     self.snapshot = snapshot
                     self.hasLoadedCache = true
                     self.rebuildList()
                     if self.search != nil { self.runLocalSearch() }
-                    self.autoArchiveLensItems()
-                    self.readAheadRecent()
-                    if !newMail.isEmpty { self.refreshLive(newMail, reason: .newMail) }
                     let elapsed = (ContinuousClock.now - started).components
                     let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
                     Log.sync.notice("Snapshot reloaded: \(snapshot.messageCount) messages, list rebuilt in \(ms) ms")
@@ -570,10 +558,8 @@ public final class MailStore {
             Log.sync.info("\(action.name, privacy: .public) skipped: none of \(wanted.count) selected conversations is in the list")
             return nil
         }
-        let action = action == .archive ? lensFolder.map { .archiveOut(of: lensLabelIDs($0)) } ?? action : action
-        let targets = conversations.flatMap { conversation -> [ActionTarget] in
-            if let item = conversation.lens { return lensTargets(item, newestOnly: action == .flag || action == .markUnread) }
-            return [ActionTarget(conversation, messages: search?.older[conversation.thread] ?? labelMessages.filter { $0.accountID == conversation.accountID && $0.threadID == conversation.threadID })]
+        let targets = conversations.map { conversation in
+            ActionTarget(conversation, messages: search?.older[conversation.thread] ?? labelMessages.filter { $0.accountID == conversation.accountID && $0.threadID == conversation.threadID })
         }
         do {
             let receipt = try await services.actions.enqueue(action, targets: targets)
@@ -652,7 +638,7 @@ public final class MailStore {
         Task { await perform(.markRead, on: [conversation.id]) }
     }
 
-    func applyInMemory(_ effects: [String: [MessageChange]]) {
+    private func applyInMemory(_ effects: [String: [MessageChange]]) {
         if search?.applyToOlder(effects) == true { rebuildList() }
         let accountIDs = Set(liveLabels.map(\.accountID))
         let changes = effects.filter { accountIDs.contains($0.key) }.flatMap { accountID, changes in changes.map { ("\(accountID)/\($0.messageID)", $0) } }
@@ -955,11 +941,16 @@ public final class MailStore {
     }
 
     /// The live labels' conversations newest first, cut at the frontier: the newest of the oldest dates among labels with more to fetch, so a later page never lands above rows already shown.
-    func liveConversations() -> (conversations: [Conversation], frontier: Date?, oldest: [AccountLabel: Date]) {
+    private func liveConversations() -> (conversations: [Conversation], frontier: Date?, oldest: [AccountLabel: Date]) {
         var seen = Set<String>()
         var oldest: [AccountLabel: Date] = [:]
         var all: [Conversation] = []
-        let source = liveMessages()
+        var source = labelMessages
+        if listIsCached {
+            let ids = Set(liveLabels.map(\.accountID))
+            let fetched = Set(labelMessages.map { "\($0.accountID)/\($0.messageID)" })
+            source += snapshot.messages.filter { ids.contains($0.accountID) && !fetched.contains("\($0.accountID)/\($0.messageID)") }
+        }
         for label in liveLabels {
             let list = Conversation.build(from: source, labelID: label.label.id, accountIDs: [label.accountID])
             oldest[label] = list.map(\.date).min()
@@ -968,17 +959,6 @@ public final class MailStore {
         let frontier = labelTokens.keys.compactMap { oldest[$0] }.max()
         let shown = all.filter { conversation in frontier.map { conversation.date >= $0 } ?? true }
         return (shown.sorted { $0.date > $1.date }, frontier, oldest)
-    }
-
-    /// The messages the live labels' list is built from: fetched pages, plus the cache when the labels are cached.
-    func liveMessages() -> [CachedMessage] {
-        var source = labelMessages
-        if listIsCached {
-            let ids = Set(liveLabels.map(\.accountID))
-            let fetched = Set(labelMessages.map { "\($0.accountID)/\($0.messageID)" })
-            source += snapshot.messages.filter { ids.contains($0.accountID) && !fetched.contains("\($0.accountID)/\($0.messageID)") }
-        }
-        return source
     }
 
     /// During a first fill the list waits for each filling account's first page, then shows rows only down to the oldest each has, so the fill never adds rows above ones on screen.
@@ -993,19 +973,14 @@ public final class MailStore {
     func rebuildList() {
         let conversations: [Conversation]
         var older: [Conversation] = []
-        var lensRows: (items: [Conversation], others: [Conversation])?
-        if search == nil, let folder = lensFolder {
-            lensRows = lensConversations(folder)
-            conversations = lensRows!.items + lensRows!.others
-            refreshLive(lensRows!.items.compactMap { $0.lens }.filter { $0.lens == .pullRequests && $0.state == .open }.map(\.key), reason: .folderShown)
-        } else if let search {
-            conversations = withInlineLenses(search.local)
-            older = withInlineLenses(search.olderConversations(), extra: search.older.values.flatMap { $0 })
+        if let search {
+            conversations = search.local
+            older = search.olderConversations()
         } else {
             switch selection {
-            case .unified(let mailbox): conversations = withInlineLenses(heldForFill(snapshot.conversations(mailbox, accountID: nil)))
-            case .account(let id, let mailbox): conversations = withInlineLenses(heldForFill(snapshot.conversations(mailbox, accountID: id)))
-            case .label, .folder: conversations = withInlineLenses(liveConversations().conversations, extra: labelMessages)
+            case .unified(let mailbox): conversations = heldForFill(snapshot.conversations(mailbox, accountID: nil))
+            case .account(let id, let mailbox): conversations = heldForFill(snapshot.conversations(mailbox, accountID: id))
+            case .label, .folder: conversations = liveConversations().conversations
             }
         }
         let visible = { (list: [Conversation]) in
@@ -1016,17 +991,8 @@ public final class MailStore {
         let shown = local + older
         grouping.now = .now
         let label = grouping.timeLabeler()
-        var newSections: [ListSection]
-        if lensRows != nil, let folder = lensFolder, folder.order == .state {
-            let groups = Dictionary(grouping: local) { Self.lensGroup($0, folder: folder) }
-            newSections = DayGrouping.lensGroups.compactMap { group in
-                groups[group].map { ListSection(group: group, rows: $0.map { ListRow(conversation: $0, time: label($0.date), group: group) }) }
-            }
-        } else {
-            let dated = lensRows != nil ? local.sorted { $0.date > $1.date } : local
-            newSections = grouping.sections(dated, date: \.date).map { section in
-                ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group) })
-            }
+        var newSections = grouping.sections(local, date: \.date).map { section in
+            ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group) })
         }
         if !older.isEmpty {
             newSections.append(ListSection(group: .gmailResults, rows: older.map { ListRow(conversation: $0, time: label($0.date), group: .gmailResults) }))
@@ -1265,9 +1231,7 @@ extension MailStore {
 
     func notifyArrivals(_ service: AccountService) async {
         let arrivals = await service.engine.takeArrivals()
-        guard !arrivals.isEmpty else { return }
-        await detectCodes(arrivals, accountID: service.accountID, cache: service.engine.cache)
-        guard let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
+        guard !arrivals.isEmpty, let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
         let fresh = arrivals.filter { !notifiedIDs.contains("\(account.id)/\($0)") }
         guard !fresh.isEmpty else { return }
         let cache = service.engine.cache

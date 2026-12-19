@@ -64,28 +64,6 @@ archive = "ctrl+cmd+a"
 # name = "Pull Requests"
 # icon = "folder"                                     # any SF Symbol
 # labels = ["personal:Pull Requests", "work:PRs"]     # account id, a colon, then the Gmail label
-# lens = "pull-requests"                              # optional: one row per pull request, grouped by who it waits on
-# auto_archive = ["merged", "declined"]               # optional, needs lens: archive an item's emails when it gets there
-# order = "recent"                                    # optional, needs lens: newest update first by day, instead of "state" groups
-
-# [lenses]
-# inline = ["orders"]   # lenses whose state pill and card show in every mailbox; [] turns it off
-
-# [ai]                          # Mac only: thread summaries through the logged-in claude CLI
-# enabled = true
-# model = "claude-haiku-5-5"
-# effort = "low"                # low, medium or high
-# daily_limit = 300             # calls a day
-# claude_path = "~/.local/bin/claude"   # optional; found by itself otherwise
-# summary = "auto"              # auto, or click to summarise only when asked
-# summary_min_messages = 4      # also any single message of 6,000 characters or more
-
-# [bitbucket]                   # live pull request state; read-only API token, wins over the Mac's Keychain item
-# username = "your-bitbucket-username"
-# token = "..."
-
-# [github]                      # live pull request state; read-only token, wins over the Mac's gh
-# token = "github_pat_..."
 
 [macos]
 # any top-level key can be overridden per platform, e.g.

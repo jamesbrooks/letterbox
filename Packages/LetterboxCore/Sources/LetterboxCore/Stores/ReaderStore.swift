@@ -28,12 +28,6 @@ public final class ReaderStore {
     public private(set) var details: [String: MessageDetails] = [:]
     /// Last measured body heights, so a card without a web view keeps its size.
     public private(set) var heights: [String: Double] = [:]
-    /// Lists left in this session, by list key; kept across threads so later mail from them says so at once.
-    public private(set) var unsubscribedNow: [String: UnsubscribeRecord] = [:]
-    /// Set while a folder has a lens, so a thread opened from search or another mailbox shows its lens item.
-    @ObservationIgnored public var lensIdentity: LensIdentity?
-    /// The lenses some folder shows, which open with every email of the item; inline lenses put their card over the thread alone.
-    @ObservationIgnored public var lensKinds = Set(LensKind.allCases)
 
     @ObservationIgnored private let loader: BodyLoader?
     @ObservationIgnored private var threadTask: Task<Void, Never>?
@@ -99,33 +93,16 @@ public final class ReaderStore {
         guard let conversation else { return }
         openedAt = now()
         set(ConversationLayout.visible([conversation.message], opened: conversation.message))
-        presentation = ConversationPresentation.choose(for: conversation, messages: [])
         focusedID = conversation.message.messageID
         logIfReady()
         guard let loader else { return }
         isLoading = true
-        let me = lensIdentity
-        let kinds = lensKinds
         threadTask = Task { [weak self] in
-            var thread: [CachedMessage]
-            var presentation = ConversationPresentation.choose(for: conversation, messages: [])
-            if let item = conversation.lens {
-                thread = (try? await loader.threads(of: item)) ?? []
-            } else {
-                thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
-                if let me, let key = thread.last(where: { $0.lensEvent.map { kinds.contains($0.lens) } ?? false })?.lensKey {
-                    let emails = (try? await loader.lensMessages(key)) ?? []
-                    if let item = LensItem.build(from: emails, me: me).first {
-                        presentation = .lens(item)
-                        let shown = Set(thread.map(\.id))
-                        thread += emails.filter { !shown.contains($0.id) }
-                    }
-                }
-            }
+            let thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
             guard let self, !Task.isCancelled, self.conversation?.id == conversation.id else { return }
             let visible = ConversationLayout.visible(thread.filter { !$0.has("TRASH") || conversation.message.has("TRASH") }, opened: conversation.message)
             self.set(visible)
-            self.presentation = presentation
+            self.presentation = ConversationPresentation.choose(for: conversation, messages: visible)
             let target = ConversationLayout.initialTarget(visible, opened: conversation.message, firstUnreadID: conversation.firstUnreadMessageID)
             self.focusedID = target?.messageID
             self.isLoading = false
@@ -142,12 +119,7 @@ public final class ReaderStore {
         guard let conversation, let loader else { return }
         threadTask?.cancel()
         threadTask = Task { [weak self] in
-            let thread: [CachedMessage]
-            if let item = conversation.lens {
-                thread = (try? await loader.threads(of: item)) ?? []
-            } else {
-                thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
-            }
+            let thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
             guard let self, !Task.isCancelled, self.conversation?.id == conversation.id else { return }
             self.set(ConversationLayout.visible(thread.filter { !$0.has("TRASH") }, opened: conversation.message))
         }
@@ -188,22 +160,6 @@ public final class ReaderStore {
             if let body = state.loaded { self.recentBodies.set(RecentBody(palette: palette, body: body), for: message.messageID, now: self.now()) }
             self.logIfReady()
         }
-    }
-
-    /// The unsubscribe and code bars for a card: from its loaded body when there is one, else from the cached row.
-    public func banners(for message: CachedMessage) -> MessageBanners {
-        var banners = bodies[message.messageID]?.loaded?.banners ?? MessageBanners(message: message)
-        if let record = unsubscribedNow[banners.listKey] { banners.unsubscribed = record }
-        return banners
-    }
-
-    /// Whether the list was left in this session, rather than on an earlier day.
-    public func unsubscribedThisSession(_ listKey: String) -> Bool {
-        unsubscribedNow[listKey] != nil
-    }
-
-    public func didUnsubscribe(_ record: UnsubscribeRecord) {
-        unsubscribedNow[record.listKey] = record
     }
 
     /// The fit zoom last measured for a card, so a fresh web view can start at it.
@@ -250,12 +206,6 @@ public final class ReaderStore {
     public func download(_ attachment: AttachmentInfo, of message: CachedMessage) async throws -> URL {
         guard let loader else { throw GmailError.notFound }
         return try await loader.download(attachment, of: message)
-    }
-
-    /// The message's invite as a file Calendar can open.
-    public func inviteFile(for message: CachedMessage) async throws -> URL {
-        guard let loader else { throw GmailError.notFound }
-        return try await loader.inviteFile(for: message)
     }
 
     /// A temporary file for an image in a message: its attachment when the image is one, else the image as the page showed it.

@@ -396,13 +396,7 @@ final class ListTableView: NSTableView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        let point = convert(event.locationInWindow, from: nil)
-        let row = row(at: point)
-        if row >= 0, event.modifierFlags.intersection([.command, .shift]).isEmpty,
-           let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageCellView,
-           cell.copyChip(at: cell.convert(event.locationInWindow, from: nil)) {
-            return
-        }
+        let row = row(at: convert(event.locationInWindow, from: nil))
         coordinator?.click(row: row, modifiers: event.modifierFlags)
     }
 
@@ -470,20 +464,13 @@ final class MessageCellView: NSTableCellView {
     private let dot = NSView()
     private let flag = NSImageView(image: NSImage(systemSymbolName: "flag.fill", accessibilityDescription: "Flagged") ?? NSImage())
     private let divider = NSView()
-    private let chip = label(.systemFont(ofSize: 11, weight: .medium))
-    private var copyValue: String?
-    private var copiedTask: Task<Void, Never>?
     private var fill = NSColor.clear
 
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
         wantsLayer = true
-        for view in [sender, time, subject, count, snippet, dot, divider, flag, chip] { addSubview(view) }
-        chip.wantsLayer = true
-        chip.layer?.cornerRadius = 4
-        chip.drawsBackground = false
-        chip.alignment = .center
+        for view in [sender, time, subject, count, snippet, dot, divider, flag] { addSubview(view) }
         flag.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
         flag.contentTintColor = NSColor(srgbRed: 0xf5 / 255, green: 0xa6 / 255, blue: 0x23 / 255, alpha: 1)
         time.alignment = .right
@@ -520,62 +507,12 @@ final class MessageCellView: NSTableCellView {
         if !highlights.isEmpty {
             for field in [sender, subject, snippet] { field.attributedStringValue = Self.highlighted(field, highlights, mark) }
         }
-        copiedTask?.cancel()
-        copyValue = conversation.code ?? conversation.signInLink
-        chip.isHidden = copyValue == nil
-        chip.stringValue = conversation.code.map { "Copy \(CodeDetector.display($0))" } ?? "Copy Link"
-        chip.textColor = primary
-        chip.layer?.backgroundColor = (isSelected ? NSColor.white.withAlphaComponent(0.2) : theme[.accent].nsColor.withAlphaComponent(0.18)).cgColor
-        chip.toolTip = conversation.code == nil ? "Copy the sign-in link" : "Copy the code"
         dot.isHidden = !conversation.isUnread || isSelected
         flag.isHidden = !conversation.isFlagged
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet, conversation.code.map { "Code \(CodeDetector.display($0))" }].compactMap { $0 }.joined(separator: ", "))
-        if let item = conversation.lens {
-            showLens(item, conversation: conversation, isSelected: isSelected)
-        } else if let item = conversation.inlineLens, copyValue == nil {
-            showPill(item, text: item.inlinePill(), isSelected: isSelected)
-            setAccessibilityLabel([accessibilityLabel(), item.inlinePill()].compactMap { $0 }.joined(separator: ", "))
-        }
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
         needsLayout = true
-    }
-
-    /// A lens item's row: heading, its detail line with a state pill, and the latest event as the snippet.
-    private func showLens(_ item: LensItem, conversation: Conversation, isSelected: Bool) {
-        sender.stringValue = item.heading
-        subject.stringValue = item.detailLine
-        snippet.stringValue = item.snippetLine
-        count.stringValue = ""
-        copyValue = nil
-        showPill(item, text: item.stateTitle, isSelected: isSelected)
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, item.heading, item.stateTitle, item.detailLine, item.snippetLine].compactMap { $0 }.joined(separator: ", "))
-    }
-
-    /// The chip as the item's state pill.
-    private func showPill(_ item: LensItem, text: String, isSelected: Bool) {
-        chip.isHidden = false
-        chip.stringValue = text
-        chip.textColor = .white
-        chip.toolTip = nil
-        chip.layer?.backgroundColor = NSColor(LensPill.colour(item)).withAlphaComponent(isSelected ? 0.9 : 1).cgColor
-    }
-
-    /// Copies the row's code when the click lands on its chip.
-    func copyChip(at point: NSPoint) -> Bool {
-        guard let copyValue, !chip.isHidden, chip.frame.insetBy(dx: -2, dy: -3).contains(point) else { return false }
-        Pasteboard.copy(copyValue)
-        let title = chip.stringValue
-        chip.stringValue = "Copied"
-        needsLayout = true
-        copiedTask?.cancel()
-        copiedTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(1.5))
-            guard let self, !Task.isCancelled else { return }
-            self.chip.stringValue = title
-            self.needsLayout = true
-        }
-        return true
     }
 
     /// The field's text with every word starting with a search term marked, as Mail does.
@@ -602,11 +539,7 @@ final class MessageCellView: NSTableCellView {
         sender.frame = NSRect(x: left, y: 9, width: max(content - timeWidth - 8, 0), height: 17)
         let countWidth = count.stringValue.isEmpty ? 0 : ceil(count.intrinsicContentSize.width)
         count.frame = NSRect(x: width - right - countWidth, y: 28, width: countWidth, height: 15)
-        let chipWidth = chip.isHidden ? 0 : ceil(chip.intrinsicContentSize.width) + 12
-        let chipRight = width - right - countWidth - (countWidth > 0 ? 6 : 0)
-        chip.frame = NSRect(x: chipRight - chipWidth, y: 27, width: chipWidth, height: 16)
-        let used = countWidth + (countWidth > 0 ? 6 : 0) + (chipWidth > 0 ? chipWidth + 6 : 0)
-        subject.frame = NSRect(x: left, y: 28, width: max(content - used, 0), height: 15)
+        subject.frame = NSRect(x: left, y: 28, width: max(content - countWidth - (countWidth > 0 ? 6 : 0), 0), height: 15)
         snippet.frame = NSRect(x: left, y: 45, width: content, height: 30)
         dot.frame = NSRect(x: 12, y: 13, width: 9, height: 9)
         flag.frame = NSRect(x: 11, y: 29, width: 11, height: 12)

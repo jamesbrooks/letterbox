@@ -1,6 +1,5 @@
 import LetterboxCore
 import SwiftUI
-import UIKit
 
 /// What the toast says about the last action, and whether Undo can still reverse it.
 struct ActionToast: Identifiable, Equatable {
@@ -21,31 +20,6 @@ extension AppModel {
         guard count > 0 else { return }
         let text = "Moved \(count == 1 ? "" : "\(count) conversations ")to \(LabelNames.display(label))"
         perform(name: "Move", toast: text) { await self.mail.move(to: label, accountID: accountID, ids: ids) }
-    }
-
-    /// The lens card's Archive All: every email of the item, with the toast and undo.
-    func archive(_ item: LensItem) {
-        let text = item.emailCount == 1 ? "Archived" : "Archived \(item.emailCount) emails"
-        perform(name: "Archive", toast: text) { await self.mail.archive(item) }
-    }
-
-    /// Archives the cached Inbox conversations from a list, with the toast and undo.
-    func archiveList(_ listKey: String) {
-        let count = mail.listConversations(listKey).count
-        guard count > 0 else { return }
-        perform(name: "Archive", toast: Self.toastText(.archive, count: count)) { await self.mail.archiveList(listKey) }
-    }
-
-    /// Leaves the message's list; a web-only list opens in Safari. Returns a problem to show, if any.
-    func unsubscribe(from message: CachedMessage) async -> String? {
-        do {
-            let outcome = try await mail.unsubscribe(from: message)
-            if case .openPage(let url, _) = outcome { await UIApplication.shared.open(url) }
-            reader.didUnsubscribe(outcome.record)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
     }
 
     func undoLastAction() {
@@ -73,7 +47,7 @@ extension AppModel {
 
     private static func toastText(_ action: MailAction, count: Int) -> String {
         let done = switch action {
-        case .archive, .archiveOut: "Archived"
+        case .archive: "Archived"
         case .delete, .deleteMessage: "Moved to Bin"
         case .markRead: "Marked as read"
         case .markUnread: "Marked as unread"

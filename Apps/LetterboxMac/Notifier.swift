@@ -11,17 +11,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     private var pendingOpen: String??
     private var authorization: Task<Bool, Never>?
 
-    static let codeCategory = "code"
-    static let linkCategory = "signInLink"
-    static let copyAction = "copy"
-
     func install() {
-        let center = UNUserNotificationCenter.current()
-        center.delegate = self
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: Self.codeCategory, actions: [UNNotificationAction(identifier: Self.copyAction, title: "Copy Code")], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Self.linkCategory, actions: [UNNotificationAction(identifier: Self.copyAction, title: "Copy Link")], intentIdentifiers: []),
-        ])
+        UNUserNotificationCenter.current().delegate = self
     }
 
     @MainActor
@@ -45,16 +36,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
                 content.body = notification.body
                 content.sound = .default
                 if let accountID = notification.accountID { content.threadIdentifier = accountID }
-                var info: [String: String] = [:]
-                if let id = notification.conversationID { info["conversation"] = id }
-                if let code = notification.code {
-                    info["copy"] = code
-                    content.categoryIdentifier = Self.codeCategory
-                } else if let link = notification.signInLink {
-                    info["copy"] = link
-                    content.categoryIdentifier = Self.linkCategory
-                }
-                content.userInfo = info
+                if let id = notification.conversationID { content.userInfo = ["conversation": id] }
                 let request = UNNotificationRequest(identifier: notification.id, content: content, trigger: nil)
                 do {
                     try await UNUserNotificationCenter.current().add(request)
@@ -93,10 +75,6 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        if response.actionIdentifier == Self.copyAction, let value = response.notification.request.content.userInfo["copy"] as? String {
-            await MainActor.run { Pasteboard.copy(value) }
-            return
-        }
         let conversation = response.notification.request.content.userInfo["conversation"] as? String
         await MainActor.run {
             NSApp.activate()

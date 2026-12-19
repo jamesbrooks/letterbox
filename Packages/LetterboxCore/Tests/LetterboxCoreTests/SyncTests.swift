@@ -237,3 +237,17 @@ struct BodyCacheTests {
         #expect(try cache.isImageAllowed("sender:a@example.com"))
     }
 }
+
+@Test func aCacheMigratedByANewerBuildStartsAgain() throws {
+    let queue = try DatabaseQueue()
+    _ = try MailCache(writer: queue)
+    try queue.write { db in
+        try db.execute(sql: "INSERT INTO grdb_migrations(identifier) VALUES ('v99-from-a-newer-build')")
+        try db.execute(sql: "CREATE TABLE extra(id INTEGER)")
+    }
+    _ = try MailCache(writer: queue)
+    let extra = try queue.read { try $0.tableExists("extra") }
+    let applied = try queue.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
+    #expect(!extra)
+    #expect(!applied.contains("v99-from-a-newer-build"))
+}

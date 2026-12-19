@@ -249,7 +249,6 @@ struct MoveMenu: View {
 }
 
 /// Mail's row: unread dot, sender and time, subject with thread count and flag, two lines of snippet.
-/// A lens item shows its heading, detail line and state pill instead; an inline item or a code adds a pill or Copy chip.
 private struct MessageRow: View {
     @Environment(\.theme) private var theme
     let row: ListRow
@@ -272,139 +271,42 @@ private struct MessageRow: View {
                 .fill(conversation.isUnread ? theme.color(.accent) : .clear)
                 .frame(width: 10, height: 10)
                 .padding(.top, 6)
-            if let item = conversation.lens {
-                lensContent(item)
-            } else {
-                mailContent
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(marked(conversation.sender))
+                        .font(.headline)
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
+                    Text(row.time)
+                        .font(.subheadline)
+                        .foregroundStyle(theme.color(.secondaryText))
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(marked(conversation.subject))
+                        .font(.subheadline)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    if conversation.isFlagged {
+                        Image(systemName: "flag.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if conversation.count > 1 {
+                        Text("\(conversation.count)")
+                            .font(.caption)
+                            .foregroundStyle(theme.color(.threadCount))
+                    }
+                }
+                Text(marked(conversation.snippet))
+                    .font(.subheadline)
+                    .foregroundStyle(theme.color(.secondaryText))
+                    .lineLimit(2)
             }
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText)
+        .accessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(.isButton)
-        .accessibilityActions {
-            if let copy = copyValue, conversation.lens == nil {
-                Button(conversation.code == nil ? "Copy Link" : "Copy Code") { UIPasteboard.general.string = copy }
-            }
-        }
-    }
-
-    private var mailContent: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(marked(conversation.sender))
-                    .font(.headline)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                Text(row.time)
-                    .font(.subheadline)
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(marked(conversation.subject))
-                    .font(.subheadline)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-                if let copy = copyValue {
-                    CopyChip(title: conversation.code.map { "Copy \(CodeDetector.display($0))" } ?? "Copy Link", value: copy)
-                } else if let item = conversation.inlineLens {
-                    LensPill(item: item, text: item.inlinePill())
-                }
-                if conversation.isFlagged {
-                    Image(systemName: "flag.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                if conversation.count > 1 {
-                    Text("\(conversation.count)")
-                        .font(.caption)
-                        .foregroundStyle(theme.color(.threadCount))
-                }
-            }
-            Text(marked(conversation.snippet))
-                .font(.subheadline)
-                .foregroundStyle(theme.color(.secondaryText))
-                .lineLimit(2)
-        }
-    }
-
-    /// Heading and time, the detail line and the pill, then the latest event.
-    private func lensContent(_ item: LensItem) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(marked(item.heading))
-                    .font(.headline)
-                    .lineLimit(2)
-                Spacer(minLength: 6)
-                Text(row.time)
-                    .font(.subheadline)
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(item.detailLine)
-                    .font(.subheadline)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-                if conversation.isFlagged {
-                    Image(systemName: "flag.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                LensPill(item: item)
-            }
-            Text(item.snippetLine)
-                .font(.subheadline)
-                .foregroundStyle(theme.color(.secondaryText))
-                .lineLimit(2)
-        }
-    }
-
-    private var copyValue: String? { conversation.code ?? conversation.signInLink }
-
-    private var accessibilityText: String {
-        var parts: [String?] = [conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil]
-        if let item = conversation.lens {
-            parts += [item.heading, item.stateTitle, item.detailLine, row.time, item.snippetLine]
-        } else {
-            parts += [conversation.sender, conversation.subject, row.time, conversation.snippet]
-            if let code = conversation.code {
-                parts.append("Code \(CodeDetector.display(code))")
-            } else if conversation.signInLink == nil, let item = conversation.inlineLens {
-                parts.append(item.inlinePill())
-            }
-        }
-        return parts.compactMap { $0 }.joined(separator: ", ")
-    }
-}
-
-/// "Copy 482 913" on a row: copies without opening the row and says "Copied" for a moment.
-private struct CopyChip: View {
-    @Environment(\.theme) private var theme
-    let title: String
-    let value: String
-    @State private var copied = false
-
-    var body: some View {
-        Button {
-            UIPasteboard.general.string = value
-            copied = true
-            Task {
-                try? await Task.sleep(for: .seconds(1.5))
-                copied = false
-            }
-        } label: {
-            Text(copied ? "Copied" : title)
-                .font(.caption.weight(.semibold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(theme.color(.accent).opacity(0.18), in: Capsule())
-                .padding(.vertical, 12)
-                .contentShape(Rectangle())
-                .padding(.vertical, -12)
-        }
-        .buttonStyle(.borderless)
     }
 }
 

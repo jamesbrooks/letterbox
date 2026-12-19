@@ -74,41 +74,10 @@ public enum ConfigParser {
         if let shortcuts = try root.table("shortcuts") {
             config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
         }
-        if let lenses = try root.table("lenses"), let inline = try lenses.strings("inline") {
-            config.lenses.inline = []
-            for value in inline {
-                guard let kind = LensKind(rawValue: value.lowercased()) else {
-                    throw lenses.error("inline", "\"\(value)\" in lenses.inline isn't a lens Letterbox knows; use \(LensKind.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", "))")
-                }
-                if !config.lenses.inline.contains(kind) { config.lenses.inline.append(kind) }
-            }
-        }
-        if let ai = try root.table("ai") {
-            config.ai = try self.ai(from: ai)
-        }
-        if let bitbucket = try root.table("bitbucket") {
-            config.bitbucket.username = try nonEmpty(bitbucket, "username")
-            config.bitbucket.token = try nonEmpty(bitbucket, "token").map(APIToken.init)
-            if config.bitbucket.username != nil, config.bitbucket.token == nil {
-                throw bitbucket.error("username", "bitbucket.username needs bitbucket.token too, a read-only Bitbucket API token")
-            }
-            if config.bitbucket.token != nil, config.bitbucket.username == nil {
-                throw bitbucket.error("token", "bitbucket.token needs bitbucket.username too, the Bitbucket username the token belongs to")
-            }
-        }
-        if let github = try root.table("github") {
-            config.github.token = try nonEmpty(github, "token").map(APIToken.init)
-        }
         if let sidebar = try root.table("sidebar") {
             config.sidebar = try self.sidebar(from: sidebar, accountIDs: Set(config.accounts.map(\.id)))
         }
         return config
-    }
-
-    /// A string with spaces trimmed; empty counts as unset.
-    private static func nonEmpty(_ table: TableReader, _ key: String) throws(ConfigError) -> String? {
-        guard let value = try table.string(key)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
-        return value
     }
 
     private static func sidebar(from table: TableReader, accountIDs: Set<String>) throws(ConfigError) -> AppConfig.Sidebar {
@@ -127,30 +96,7 @@ public enum ConfigParser {
                 labels.append(AppConfig.LabelReference(accountID: parts[0], name: parts[1]))
             }
             guard !labels.isEmpty else { throw folder.error(nil, "sidebar.folders \"\(name)\" needs labels, such as labels = [\"personal:Receipts\"]") }
-            var lens: LensKind?
-            if let value = try folder.string("lens") {
-                guard let kind = LensKind(rawValue: value.lowercased()) else {
-                    throw folder.error("lens", "lens = \"\(value)\" in sidebar.folders \"\(name)\" isn't a lens Letterbox knows; use \(LensKind.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: " or "))")
-                }
-                lens = kind
-            }
-            var autoArchive: [LensState] = []
-            for value in try folder.strings("auto_archive") ?? [] {
-                guard let lens else { throw folder.error("auto_archive", "sidebar.folders \"\(name)\" sets auto_archive without a lens, such as lens = \"pull-requests\"") }
-                guard let state = lens.autoArchiveStates[value.lowercased()] else {
-                    throw folder.error("auto_archive", "\"\(value)\" in auto_archive for sidebar.folders \"\(name)\" should be one of \(lens.autoArchiveStates.keys.sorted().joined(separator: ", "))")
-                }
-                if !autoArchive.contains(state) { autoArchive.append(state) }
-            }
-            var order = LensOrder.state
-            if let value = try folder.string("order") {
-                guard lens != nil else { throw folder.error("order", "sidebar.folders \"\(name)\" sets order without a lens, such as lens = \"pull-requests\"") }
-                guard let parsed = LensOrder(rawValue: value.lowercased()) else {
-                    throw folder.error("order", "order = \"\(value)\" in sidebar.folders \"\(name)\" should be \(LensOrder.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: " or "))")
-                }
-                order = parsed
-            }
-            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels, lens: lens, autoArchive: autoArchive, order: order))
+            folders.append(AppConfig.Folder(name: name, icon: try folder.string("icon") ?? "folder", labels: labels))
         }
 
         var favourites: [AppConfig.Favourite] = []
@@ -168,36 +114,6 @@ public enum ConfigParser {
         let rest = Mailbox.allCases.map { AppConfig.Favourite.mailbox($0) } + folders.map { .folder($0) }
         for favourite in rest where !favourites.contains(favourite) { favourites.append(favourite) }
         return AppConfig.Sidebar(favourites: favourites)
-    }
-
-    private static func ai(from table: TableReader) throws(ConfigError) -> AppConfig.AI {
-        var ai = AppConfig.AI()
-        ai.enabled = try table.bool("enabled") ?? ai.enabled
-        if let model = try table.string("model") {
-            guard !model.trimmingCharacters(in: .whitespaces).isEmpty else { throw table.error("model", "ai.model can't be empty; use a model name such as \"claude-haiku-5-5\"") }
-            ai.model = model
-        }
-        if let effort = try table.string("effort") {
-            guard ["low", "medium", "high"].contains(effort.lowercased()) else { throw table.error("effort", "ai.effort must be \"low\", \"medium\" or \"high\"") }
-            ai.effort = effort.lowercased()
-        }
-        if let limit = try table.int("daily_limit") {
-            guard limit >= 1 else { throw table.error("daily_limit", "ai.daily_limit must be 1 or more; use enabled = false to turn Claude off") }
-            ai.dailyLimit = limit
-        }
-        if let path = try table.string("claude_path") {
-            guard path.hasPrefix("/") || path.hasPrefix("~/") else { throw table.error("claude_path", "ai.claude_path must be a full path, such as \"~/.local/bin/claude\"") }
-            ai.claudePath = path
-        }
-        if let summary = try table.string("summary") {
-            guard let mode = AppConfig.AI.SummaryMode(rawValue: summary.lowercased()) else { throw table.error("summary", "ai.summary must be \"auto\" or \"click\"") }
-            ai.summary = mode
-        }
-        if let minimum = try table.int("summary_min_messages") {
-            guard minimum >= 2 else { throw table.error("summary_min_messages", "ai.summary_min_messages must be 2 or more") }
-            ai.summaryMinMessages = minimum
-        }
-        return ai
     }
 
     private static func account(from table: TableReader) throws(ConfigError) -> AppConfig.Account {

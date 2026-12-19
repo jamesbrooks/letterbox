@@ -26,11 +26,6 @@ struct ReaderColumn: View {
                 }
             }
             .onChange(of: model?.searchRequests) { _, _ in openSearch() }
-            .onChange(of: mail?.isSearching) { _, searching in if searching != true { model?.askSearch.textChanged("") } }
-
-            if let model, model.find.isOpen == false, model.askSearch.asked != nil || model.askSearch.error != nil {
-                AskedBar(ask: model.askSearch)
-            }
 
             if let error = configStore.error {
                 ConfigErrorBanner(error: error, folder: configStore.folder.root)
@@ -95,10 +90,7 @@ struct ReaderColumn: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(theme.color(.secondaryText))
-            TextField("Search mail", text: Binding(get: { mail?.searchText ?? "" }, set: { text in
-                mail?.searchText = text
-                model?.askSearch.textChanged(text)
-            }))
+            TextField("Search mail", text: Binding(get: { mail?.searchText ?? "" }, set: { mail?.searchText = $0 }))
                 .textFieldStyle(.plain)
                 .font(.system(size: 13.5))
                 .focused($searchFocused)
@@ -116,10 +108,6 @@ struct ReaderColumn: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear Search")
-            }
-            if let model, model.canAskSearch {
-                SparkleButton(isWorking: model.askSearch.isWorking, help: "Ask in Plain Words (⌘↩)") { model.askSearch.ask() }
-                    .disabled(mail?.searchText.trimmingCharacters(in: .whitespaces).isEmpty != false)
             }
         }
         .padding(.horizontal, 12)
@@ -238,64 +226,6 @@ struct ConfigErrorBanner: View {
     }
 }
 
-/// The sparkle that asks Claude, or a small spinner while it works.
-struct SparkleButton: View {
-    @Environment(\.theme) private var theme
-    let isWorking: Bool
-    let help: String
-    let action: () -> Void
-
-    var body: some View {
-        if isWorking {
-            ProgressView().controlSize(.mini)
-                .frame(width: 16)
-                .help("Asking Claude…")
-        } else {
-            Button(action: action) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-            .buttonStyle(.plain)
-            .help(help)
-            .accessibilityLabel("Ask in Plain Words")
-        }
-    }
-}
-
-/// Under the search field after an ask: "Asked: <words>" to put them back, or why the ask failed.
-private struct AskedBar: View {
-    @Environment(\.theme) private var theme
-    let ask: SearchAskStore
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Spacer(minLength: 0)
-            if let error = ask.error {
-                Label(error.reason, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(theme.color(.secondaryText))
-                    .lineLimit(1)
-            } else if let asked = ask.asked {
-                Button { ask.restore() } label: {
-                    Label("Asked: \(asked.words)", systemImage: "sparkles")
-                        .font(.system(size: 11.5))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(theme.color(.searchField), in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(theme.color(.secondaryText))
-                .help("Put back the words you asked (⌘Z)")
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 28)
-        .overlay(alignment: .bottom) { theme.color(.divider).frame(height: 1) }
-    }
-}
-
 /// Mail's find bar: the field with its match count, previous and next, and Done.
 struct FindBar: View {
     @Environment(\.theme) private var theme
@@ -313,11 +243,7 @@ struct FindBar: View {
                     .focused($focused)
                     .accessibilityIdentifier("findField")
                     .onExitCommand { find.close() }
-                if find.canAsk {
-                    SparkleButton(isWorking: isAsking, help: "Ask About This Thread (⌘↩)") { find.askQuestion() }
-                        .disabled(find.query.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                if !find.query.isEmpty, find.ask.state == .idle || !find.matches.isEmpty {
+                if !find.query.isEmpty {
                     Text(find.matches.isEmpty ? "Not found" : "\(find.matches.count)")
                         .font(.system(size: 12))
                         .monospacedDigit()
@@ -332,9 +258,7 @@ struct FindBar: View {
             }
             .padding(.horizontal, 10)
             .frame(height: 30)
-            .frame(maxWidth: hasNote ? 300 : .infinity)
             .background(theme.color(.searchField), in: RoundedRectangle(cornerRadius: 8))
-            if hasNote { note }
             ControlGroup {
                 Button { find.previous() } label: { Image(systemName: "chevron.left") }
                     .help("Previous Match (⇧⌘G)")
@@ -350,37 +274,5 @@ struct FindBar: View {
         .onChange(of: find.focusRequests) { _, _ in focused = true }
         .onChange(of: focused) { _, value in find.isFieldFocused = value }
         .onDisappear { find.isFieldFocused = false }
-    }
-
-    private var isAsking: Bool {
-        if case .working = find.ask.state { true } else { false }
-    }
-
-    private var hasNote: Bool {
-        if case .idle = find.ask.state { false } else { true }
-    }
-
-    /// Claude's answer, or why there isn't one.
-    @ViewBuilder private var note: some View {
-        Group {
-            switch find.ask.state {
-            case .idle:
-                EmptyView()
-            case .working:
-                Text("Asking Claude…")
-                    .foregroundStyle(theme.color(.secondaryText))
-            case .answered(_, let answer):
-                Text(answer.answer)
-                    .foregroundStyle(theme.color(.text))
-                    .help(answer.answer)
-                    .textSelection(.enabled)
-            case .failed(_, let error):
-                Label(error.reason, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(theme.color(.secondaryText))
-            }
-        }
-        .font(.system(size: 12))
-        .lineLimit(2)
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

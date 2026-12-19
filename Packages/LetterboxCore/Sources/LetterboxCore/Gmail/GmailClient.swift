@@ -74,7 +74,7 @@ public struct WatchResponse: Codable, Sendable, Equatable {
 public struct GmailClient: Sendable {
     public static let baseURL = URL(string: "https://gmail.googleapis.com/gmail/v1/users/me/")!
     public static let uploadURL = URL(string: "https://gmail.googleapis.com/upload/gmail/v1/users/me/")!
-    public static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "List-Unsubscribe", "List-Unsubscribe-Post", "List-Id"]
+    public static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID"]
 
     private let transport: any HTTPTransport
     private let tokens: any AccessTokenSource

@@ -21,20 +21,12 @@ public enum FindText {
     }
 
     public static func count(_ query: String, inText text: String) -> Int {
-        count([query], inText: text)
+        utf16Matches(of: query, in: text).count
     }
 
-    public static func count(_ needles: [String], inText text: String) -> Int {
-        utf16Matches(of: needles, in: text).count
-    }
-
+    /// Matches in plain text, in order and not overlapping, ignoring case.
     public static func ranges(of query: String, in text: String) -> [Range<String.Index>] {
-        ranges(of: [query], in: text)
-    }
-
-    /// Every needle's matches in plain text, in order and not overlapping, ignoring case.
-    public static func ranges(of needles: [String], in text: String) -> [Range<String.Index>] {
-        utf16Matches(of: needles, in: text).compactMap { match in
+        utf16Matches(of: query, in: text).compactMap { match in
             let utf16 = text.utf16
             let start = utf16.index(utf16.startIndex, offsetBy: match.lowerBound)
             let end = utf16.index(start, offsetBy: match.count)
@@ -66,58 +58,6 @@ public enum FindText {
         return style.range(of: #"display\s*:\s*none"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// All needles' matches by start, a longer one first at the same start, dropping any that overlap an earlier one; the script does the same.
-    static func utf16Matches(of needles: [String], in text: String) -> [Range<Int>] {
-        var all: [Range<Int>] = []
-        for needle in needles { all += utf16Matches(of: needle, in: text) }
-        all.sort { (a: Range<Int>, b: Range<Int>) -> Bool in a.lowerBound == b.lowerBound ? a.count > b.count : a.lowerBound < b.lowerBound }
-        var result: [Range<Int>] = []
-        for match in all where match.lowerBound >= (result.last?.upperBound ?? 0) { result.append(match) }
-        return result
-    }
-
-    /// Where a quoted passage sits in the text, case and runs of whitespace aside: the text's own words there, or nil.
-    public static func locate(_ passage: String, in text: String) -> String? {
-        let lowered = text.lowercased()
-        guard lowered.utf16.count == text.utf16.count else { return nil }
-        let (needle, _) = collapsed(Array(passage.lowercased().utf16))
-        let trimmed = Array(needle.drop { $0 == 0x20 }.reversed().drop { $0 == 0x20 }.reversed())
-        guard trimmed.filter({ $0 != 0x20 }).count >= 2 else { return nil }
-        let (haystack, offsets) = collapsed(Array(lowered.utf16))
-        guard trimmed.count <= haystack.count else { return nil }
-        var index = 0
-        while index + trimmed.count <= haystack.count {
-            if haystack[index] == trimmed[0], Array(haystack[index ..< index + trimmed.count]) == trimmed {
-                let utf16 = text.utf16
-                let start = utf16.index(utf16.startIndex, offsetBy: offsets[index])
-                let end = utf16.index(utf16.startIndex, offsetBy: offsets[index + trimmed.count - 1] + 1)
-                guard let lower = start.samePosition(in: text), let upper = end.samePosition(in: text) else { return nil }
-                return String(text[lower ..< upper])
-            }
-            index += 1
-        }
-        return nil
-    }
-
-    /// Runs of whitespace as one space, with each unit's offset in the original.
-    private static func collapsed(_ units: [UInt16]) -> ([UInt16], [Int]) {
-        var output: [UInt16] = []
-        var offsets: [Int] = []
-        for (offset, unit) in units.enumerated() {
-            let space = Unicode.Scalar(unit).map { $0.properties.isWhitespace } ?? false
-            if space {
-                if output.last != 0x20 {
-                    output.append(0x20)
-                    offsets.append(offset)
-                }
-            } else {
-                output.append(unit)
-                offsets.append(offset)
-            }
-        }
-        return (output, offsets)
-    }
-
     /// UTF-16 offsets, as JavaScript counts them, so both sides find the same matches.
     static func utf16Matches(of query: String, in text: String) -> [Range<Int>] {
         let needle = Array(query.lowercased().utf16)
@@ -137,7 +77,7 @@ public enum FindText {
         return result
     }
 
-    /// Highlights every one of `needles` in the page, the `current`th match (or none, at -1) in yellow; returns that match's top in page pixels, or -1.
+    /// Highlights `query` in the page, the `current`th match (or none, at -1) in yellow; returns that match's top in page pixels, or -1.
     public static let highlightScript = """
     if (!window.CSS || !CSS.highlights) return -1;
     if (!document.getElementById('lb-find-style')) {
@@ -148,8 +88,8 @@ public enum FindText {
     }
     CSS.highlights.delete('lb-find');
     CSS.highlights.delete('lb-find-current');
-    const wanted = needles.map((needle) => needle.toLowerCase()).filter((needle) => needle.length > 0);
-    if (!wanted.length || !document.body) return -1;
+    const needle = query.toLowerCase();
+    if (!needle || !document.body) return -1;
     const skipped = new Set(['STYLE', 'SCRIPT', 'TITLE', 'TEMPLATE', 'NOSCRIPT', 'HEAD']);
     const hidden = (element) => /display\\s*:\\s*none/i.test(element.getAttribute('style') || '');
     const nodes = [];
@@ -169,20 +109,12 @@ public enum FindText {
       while (low < high) { const mid = (low + high + 1) >> 1; if (starts[mid] <= offset) low = mid; else high = mid - 1; }
       return [nodes[low], offset - starts[low]];
     };
-    const hits = [];
-    for (const needle of wanted) {
-      let index = lowered.indexOf(needle);
-      while (index !== -1) { hits.push([index, needle.length]); index = lowered.indexOf(needle, index + needle.length); }
-    }
-    hits.sort((a, b) => a[0] === b[0] ? b[1] - a[1] : a[0] - b[0]);
     const all = new Highlight(), currentHighlight = new Highlight();
-    let found = 0, top = -1, end = 0;
-    for (const [index, length] of hits) {
-      if (index < end) continue;
-      end = index + length;
+    let found = 0, top = -1, index = lowered.indexOf(needle);
+    while (index !== -1) {
       const range = document.createRange();
       const [startNode, startOffset] = locate(index);
-      const [endNode, endOffset] = locate(index + length - 1);
+      const [endNode, endOffset] = locate(index + needle.length - 1);
       range.setStart(startNode, startOffset);
       range.setEnd(endNode, endOffset + 1);
       if (found === current) {
@@ -192,6 +124,7 @@ public enum FindText {
         all.add(range);
       }
       found += 1;
+      index = lowered.indexOf(needle, index + needle.length);
     }
     CSS.highlights.set('lb-find', all);
     CSS.highlights.set('lb-find-current', currentHighlight);

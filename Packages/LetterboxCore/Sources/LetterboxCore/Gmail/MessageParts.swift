@@ -73,13 +73,9 @@ public struct MessageContent: Sendable, Equatable {
     public var text: String?
     public var attachments: [AttachmentInfo]
     public var pendingBodies: [(partID: String, attachmentID: String, isHTML: Bool, charset: String?)]
-    /// The first `text/calendar` part or `.ics` file, when its data came inline.
-    public var calendar: String?
-    /// The same part's attachment id when its data has to be fetched.
-    public var pendingCalendar: (attachmentID: String, charset: String?)?
 
     public static func == (lhs: MessageContent, rhs: MessageContent) -> Bool {
-        lhs.html == rhs.html && lhs.text == rhs.text && lhs.attachments == rhs.attachments && lhs.pendingBodies.count == rhs.pendingBodies.count && lhs.calendar == rhs.calendar
+        lhs.html == rhs.html && lhs.text == rhs.text && lhs.attachments == rhs.attachments && lhs.pendingBodies.count == rhs.pendingBodies.count
     }
 
     public init(payload: GmailPart?) {
@@ -88,10 +84,6 @@ public struct MessageContent: Sendable, Equatable {
         attachments = []
         pendingBodies = []
         if let payload { walk(payload) }
-    }
-
-    static func isCalendar(mimeType: String, filename: String) -> Bool {
-        mimeType == "text/calendar" || mimeType == "application/ics" || filename.lowercased().hasSuffix(".ics")
     }
 
     private mutating func walk(_ part: GmailPart) {
@@ -103,14 +95,6 @@ public struct MessageContent: Sendable, Equatable {
         let disposition = part.header("Content-Disposition")?.lowercased() ?? ""
         let contentID = part.header("Content-ID").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")) }
         let filename = part.filename ?? ""
-        if Self.isCalendar(mimeType: mime, filename: filename), calendar == nil, pendingCalendar == nil {
-            let charset = Self.charset(part.header("Content-Type"))
-            if let data = part.body?.data, let bytes = Data(base64URLEncoded: data) {
-                calendar = Self.decode(bytes, charset: charset)
-            } else if let attachmentID = part.body?.attachmentId {
-                pendingCalendar = (attachmentID, charset)
-            }
-        }
         let isAttachment = !filename.isEmpty || disposition.hasPrefix("attachment") || (contentID != nil && !mime.hasPrefix("text/"))
         if isAttachment {
             attachments.append(AttachmentInfo(

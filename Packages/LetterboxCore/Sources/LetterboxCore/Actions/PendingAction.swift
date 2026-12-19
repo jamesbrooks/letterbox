@@ -6,12 +6,10 @@ public enum MailAction: Sendable, Equatable {
     case move(to: String, from: String?)
     /// Moves one message of a conversation to Bin, leaving the rest.
     case deleteMessage(String)
-    /// Archives out of a folder whose mail skips the Inbox: takes off INBOX and these labels, where the messages have them.
-    case archiveOut(of: [String])
 
     public var name: String {
         switch self {
-        case .archive, .archiveOut: "Archive"
+        case .archive: "Archive"
         case .delete, .deleteMessage: "Delete"
         case .markRead: "Mark as Read"
         case .markUnread: "Mark as Unread"
@@ -24,7 +22,7 @@ public enum MailAction: Sendable, Equatable {
     /// Whether the action can take a conversation out of the current list.
     public var removesFromList: Bool {
         switch self {
-        case .archive, .archiveOut, .delete, .move, .deleteMessage: true
+        case .archive, .delete, .move, .deleteMessage: true
         default: false
         }
     }
@@ -147,11 +145,6 @@ public struct PendingAction: Codable, Sendable, Equatable, FetchableRecord, Muta
                 operation = .threadModify
                 remove = ["INBOX"]
                 messages.forEach { change($0, removing: remove) }
-            case .archiveOut(let labels):
-                operation = .threadModify
-                let present = (["INBOX"] + labels).filter { label in messages.contains { $0.has(label) } }
-                for label in present where !remove.contains(label) { remove.append(label) }
-                messages.forEach { change($0, removing: present) }
             case .delete:
                 operation = .trash
                 messageIDs += messages.filter { $0.has("INBOX") }.map(\.messageID)

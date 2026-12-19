@@ -31,17 +31,7 @@ public final class MailServices: Sendable {
     public let contacts: ContactsService
     public let passwords: any SMTPPasswordStore
     public let drafts: DraftSync
-    public let unsubscriber: Unsubscriber
-    /// Live pull request state; nil in tests and demo mode unless given.
-    public let liveRefresher: LensLiveRefresher?
-    public let bitbucketCredentials: (any BitbucketCredentialStore)?
-    #if os(macOS)
-    /// Quick Claude calls; nil in tests and demo mode unless given.
-    public let claude: ClaudeRunner?
-    #endif
     private let config = Locked(AppConfig())
-    private let liveSources: LiveSources?
-    private let liveClients = Locked(LiveClients(bitbucket: nil, github: nil))
     /// Demo mode only: makes the fake server receive a new message.
     public let simulateNewMail: (@Sendable () -> Void)?
     private let state: Locked<[String: AccountService]>
@@ -51,7 +41,7 @@ public final class MailServices: Sendable {
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     /// `now` and `sleep` drive Gmail request pacing and retries; tests pass a virtual clock's.
-    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), appleContacts: any AppleContactsSource = SystemContactsSource(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, webTransport: (any HTTPTransport)? = nil, live: LiveSources? = nil, claudeCLI: (any ClaudeCLIProvider)? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+    public init(cache: MailCache, transport: any HTTPTransport, tokenStore: any TokenStore, oauth: OAuthConfiguration, smtp: any SMTPTransport = NetworkSMTPTransport(), passwords: any SMTPPasswordStore = KeychainSMTPPasswordStore(), appleContacts: any AppleContactsSource = SystemContactsSource(), isDemo: Bool = false, simulateNewMail: (@Sendable () -> Void)? = nil, now: @escaping @Sendable () -> Date = { .now }, sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.now = now
         self.sleep = sleep
         self.simulateNewMail = simulateNewMail
@@ -68,34 +58,7 @@ public final class MailServices: Sendable {
         self.passwords = passwords
         outbox = Outbox(cache: cache, clients: clients, smtp: smtp, passwords: passwords, servers: { name in config.withLock { $0.smtp[name] } })
         drafts = DraftSync(clients: clients)
-        unsubscriber = Unsubscriber(cache: cache, transport: webTransport ?? URLSessionTransport(session: URLSession(configuration: .ephemeral)), outbox: outbox, now: now)
         contacts = ContactsService(cache: cache, transport: transport, appleContacts: appleContacts)
-        bitbucketCredentials = live?.bitbucketCredentials
-        #if os(macOS)
-        claude = (claudeCLI as? any ClaudeCLI).map { cli in ClaudeRunner(cli: cli, cache: cache, settings: { config.withLock { $0.ai } }, now: now) }
-        #endif
-        liveSources = live
-        let liveClients = liveClients
-        if let live {
-            liveClients.withLock { $0 = LiveClients(bitbucket: Self.bitbucketClient(live, AppConfig.Bitbucket()), github: Self.githubClient(live, AppConfig.GitHub())) }
-        }
-        liveRefresher = live.map { _ in LensLiveRefresher(cache: cache, clients: { liveClients.withLock { $0 } }, now: now) }
-    }
-
-    /// Config tokens first; the Mac falls back to the Keychain item.
-    private static func bitbucketClient(_ live: LiveSources, _ config: AppConfig.Bitbucket) -> BitbucketClient? {
-        if let login = config.credentials {
-            return BitbucketClient(transport: live.transport, credentials: MemoryBitbucketCredentialStore(login), fromConfig: true)
-        }
-        return live.bitbucketCredentials.map { BitbucketClient(transport: live.transport, credentials: $0) }
-    }
-
-    /// The config token over HTTPS first; the Mac falls back to `gh`.
-    private static func githubClient(_ live: LiveSources, _ config: AppConfig.GitHub) -> GitHubClient? {
-        if let token = config.token {
-            return GitHubClient(transport: live.transport, token: token.value)
-        }
-        return live.gh.map { GitHubClient(runner: $0) }
     }
 
     /// Gmail clients for sending and drafts, at interactive priority.
@@ -115,22 +78,8 @@ public final class MailServices: Sendable {
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
     }
 
-    /// Returns the providers whose live state tokens changed.
-    @discardableResult
-    func setConfig(_ config: AppConfig) -> Set<LensProvider> {
-        let old = self.config.withLock { old in
-            defer { old = config }
-            return old
-        }
-        guard let live = liveSources else { return [] }
-        var changed: Set<LensProvider> = []
-        if old.bitbucket != config.bitbucket { changed.insert(.bitbucket) }
-        if old.github != config.github { changed.insert(.github) }
-        liveClients.withLock { clients in
-            if changed.contains(.bitbucket) { clients.bitbucket = Self.bitbucketClient(live, config.bitbucket) }
-            if changed.contains(.github) { clients.github = Self.githubClient(live, config.github) }
-        }
-        return changed
+    func setConfig(_ config: AppConfig) {
+        self.config.withLock { $0 = config }
     }
 
     public var currentConfig: AppConfig { config.withLock { $0 } }
@@ -148,7 +97,7 @@ public final class MailServices: Sendable {
         guard let configuration = OAuthConfiguration(clientID: clientID) else { return nil }
         do {
             let cache = try MailCache.onDisk(at: MailCache.defaultURL)
-            return MailServices(cache: cache, transport: URLSessionTransport(), tokenStore: KeychainTokenStore(), oauth: configuration, live: .system, claudeCLI: systemClaudeCLI)
+            return MailServices(cache: cache, transport: URLSessionTransport(), tokenStore: KeychainTokenStore(), oauth: configuration)
         } catch {
             Log.sync.error("Couldn't open the cache: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -188,41 +137,6 @@ public final class MailServices: Sendable {
 
     func hasRefreshToken(_ accountID: String) -> Bool {
         ((try? tokenStore.refreshToken(for: accountID)) ?? nil) != nil
-    }
-}
-
-/// Stands in for `ClaudeCLI`, which only the Mac has, in the shared initialiser.
-public protocol ClaudeCLIProvider: Sendable {}
-
-/// The installed `claude` CLI on the Mac; none on the iPhone.
-var systemClaudeCLI: (any ClaudeCLIProvider)? {
-    #if os(macOS)
-    ProcessClaudeCLI()
-    #else
-    nil
-    #endif
-}
-
-/// Where live pull request state comes from when config.toml has no tokens; the transport serves the config tokens too.
-public struct LiveSources: Sendable {
-    public var transport: any HTTPTransport
-    public var bitbucketCredentials: (any BitbucketCredentialStore)?
-    public var gh: (any GHRunner)?
-
-    public init(transport: any HTTPTransport, bitbucketCredentials: (any BitbucketCredentialStore)?, gh: (any GHRunner)?) {
-        self.transport = transport
-        self.bitbucketCredentials = bitbucketCredentials
-        self.gh = gh
-    }
-
-    /// The Mac adds the Keychain token and the installed `gh`; the iPhone has only config tokens.
-    public static var system: LiveSources {
-        let transport = URLSessionTransport(session: URLSession(configuration: .ephemeral))
-        #if os(macOS)
-        return LiveSources(transport: transport, bitbucketCredentials: KeychainBitbucketCredentialStore(), gh: ProcessGHRunner())
-        #else
-        return LiveSources(transport: transport, bitbucketCredentials: nil, gh: nil)
-        #endif
     }
 }
 

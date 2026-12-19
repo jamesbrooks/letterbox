@@ -32,16 +32,8 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var sender: String
     /// The oldest unread message, captured before opening marks the thread read.
     public var firstUnreadMessageID: String?
-    /// The newest code in the thread, for the list's Copy chip.
-    public var code: String?
-    /// The newest sign-in link in the thread when there's no code.
-    public var signInLink: String?
-    /// The lens item this row stands for, across all its threads; the row then shows the newest of its emails.
-    public var lens: LensItem?
-    /// Outside lens folders, the item of an inline lens this thread's mail belongs to; the row stays a thread.
-    public var inlineLens: LensItem?
 
-    public var id: String { lens.map { "lens/\($0.key)" } ?? "\(accountID)/\(threadID)" }
+    public var id: String { "\(accountID)/\(threadID)" }
     public var date: Date { message.date }
     public var subject: String { message.subject.isEmpty ? "(No Subject)" : message.subject }
     public var snippet: String { message.snippet }
@@ -63,7 +55,6 @@ public struct Conversation: Identifiable, Hashable, Sendable {
             } else {
                 sender = newest.fromName.isEmpty ? "Unknown Sender" : newest.fromName
             }
-            let coded = messages.filter(\.hasCode).max { $0.date < $1.date }
             return Conversation(
                 accountID: key.accountID,
                 threadID: key.threadID,
@@ -72,48 +63,10 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 isUnread: messages.contains { $0.isUnread },
                 isFlagged: messages.contains { $0.has("STARRED") },
                 sender: sender,
-                firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
-                code: coded?.code,
-                signInLink: coded?.code == nil ? coded?.signInLink : nil
+                firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID
             )
         }
         .sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
-    }
-
-    /// One row for a lens item: its newest email, every email counted.
-    public static func lensRow(_ item: LensItem, messages: [CachedMessage]) -> Conversation {
-        let newest = messages.max { $0.date == $1.date ? $0.messageID < $1.messageID : $0.date < $1.date }!
-        return Conversation(
-            accountID: newest.accountID,
-            threadID: newest.threadID,
-            message: newest,
-            count: item.emailCount,
-            isUnread: item.isUnread,
-            isFlagged: messages.contains { $0.has("STARRED") },
-            sender: item.heading,
-            firstUnreadMessageID: messages.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
-            lens: item
-        )
-    }
-
-    /// A lens folder's rows: an item per lens key, then the rest as ordinary threads.
-    /// `labels` are each account's label ids in the folder; mail of lenses the folder's `lens` doesn't show lists as threads.
-    public static func buildLens(from messages: [CachedMessage], labels: [String: Set<String>], records: [String: LensItemRecord], me: LensIdentity, lens: LensKind? = nil, now: Date = .now) -> (items: [Conversation], others: [Conversation]) {
-        let inFolder = messages.filter { message in
-            guard let ids = labels[message.accountID], !message.has("TRASH"), !message.has("SPAM") else { return false }
-            return message.labelIDs.contains(where: ids.contains)
-        }
-        let shown = lens?.shows
-        let isItem = { (message: CachedMessage) in message.lensKey != nil && (shown.map { kinds in message.lensEvent.map { kinds.contains($0.lens) } ?? false } ?? true) }
-        let lensMessages = inFolder.filter(isItem)
-        let byKey = Dictionary(grouping: lensMessages, by: { $0.lensKey! })
-        let items = LensItem.build(from: lensMessages, records: records, me: me, now: now).compactMap { item in
-            byKey[item.key].map { lensRow(item, messages: $0) }
-        }
-        let rest = inFolder.filter { !isItem($0) }
-        let others = labels.sorted { $0.key < $1.key }.flatMap { accountID, ids in ids.sorted().flatMap { build(from: rest, labelID: $0, accountIDs: [accountID]) } }
-        var seen = Set<String>()
-        return (items, others.filter { seen.insert($0.id).inserted }.sorted { $0.date > $1.date })
     }
 
     static func shortName(_ name: String) -> String {
@@ -133,17 +86,11 @@ public struct MailSnapshot: Sendable {
     public let messageCount: Int
     /// Every cached message, for labels kept in the cache.
     public let messages: [CachedMessage]
-    /// Lens items' stored state, by key.
-    public let lensRecords: [String: LensItemRecord]
-    /// Lens mail by item and by thread, for inline lenses.
-    public let lensIndex: LensIndex
     private let mailboxes: [Mailbox: [Conversation]]
 
-    public init(messages: [CachedMessage], lensRecords: [String: LensItemRecord] = [:]) {
+    public init(messages: [CachedMessage]) {
         messageCount = messages.count
         self.messages = messages
-        self.lensRecords = lensRecords
-        lensIndex = LensIndex(messages: messages)
         var mailboxes: [Mailbox: [Conversation]] = [:]
         for mailbox in Mailbox.allCases {
             mailboxes[mailbox] = Conversation.build(from: messages, labelID: mailbox.labelID)

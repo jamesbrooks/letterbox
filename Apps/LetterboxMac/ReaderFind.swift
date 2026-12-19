@@ -20,16 +20,8 @@ final class ReaderFind {
 
     private(set) var isOpen = false
     var query = "" {
-        didSet {
-            guard query != oldValue else { return }
-            if ask.state != .idle { ask.clear() }
-            refresh(jumpToFirst: true)
-        }
+        didSet { if query != oldValue { refresh(jumpToFirst: true) } }
     }
-    /// What's highlighted: the query, or the passages behind Claude's answer that are in the bodies.
-    private(set) var needles: [String] = []
-    let ask: ThreadAskStore
-    @ObservationIgnored var aiEnabled: () -> Bool = { false }
     private(set) var matches: [Match] = []
     private(set) var current: Int?
     private(set) var reveal: Reveal?
@@ -48,20 +40,6 @@ final class ReaderFind {
 
     var currentMatch: Match? { current.map { matches[$0] } }
 
-    init(ask: ThreadAskStore) {
-        self.ask = ask
-        ask.onFinish = { [weak self] in self?.refresh(jumpToFirst: true) }
-    }
-
-    var canAsk: Bool { ask.isAvailable && aiEnabled() }
-
-    /// ⌘Return or the sparkle: asks the typed question about the open thread.
-    func askQuestion() {
-        guard isOpen, canAsk, let reader, !query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        ask.ask(query, about: reader.messages)
-        refresh(jumpToFirst: false)
-    }
-
     func open(reader: ReaderStore) {
         if self.reader !== reader { texts = [:] }
         self.reader = reader
@@ -76,7 +54,6 @@ final class ReaderFind {
         guard isOpen else { return }
         isOpen = false
         query = ""
-        ask.clear()
         refresh(jumpToFirst: false)
     }
 
@@ -87,11 +64,10 @@ final class ReaderFind {
     func refresh(jumpToFirst: Bool) {
         let previous = currentMatch
         var found: [Match] = []
-        needles = currentNeedles()
-        if isOpen, !needles.isEmpty, let reader {
+        if isOpen, !query.isEmpty, let reader {
             for message in reader.messages {
                 guard let body = reader.bodies[message.messageID]?.loaded else { continue }
-                let count = FindText.count(needles, inText: text(for: message.messageID, body.rendered))
+                let count = FindText.count(query, inText: text(for: message.messageID, body.rendered))
                 found += (0 ..< count).map { Match(messageID: message.messageID, index: $0) }
             }
         }
@@ -105,18 +81,6 @@ final class ReaderFind {
         }
         applyAll()
         if jumpToFirst, currentMatch != nil { requestReveal() }
-    }
-
-    private func currentNeedles() -> [String] {
-        guard isOpen else { return [] }
-        switch ask.state {
-        case .idle: return query.isEmpty ? [] : [query]
-        case .answered(_, let answer):
-            guard let reader else { return [] }
-            let texts = reader.messages.compactMap { message in reader.bodies[message.messageID]?.loaded.map { text(for: message.messageID, $0.rendered) } }
-            return ThreadAsk.needles(answer.passages, in: texts)
-        case .working, .failed: return []
-        }
     }
 
     private func text(for id: String, _ body: RenderedBody) -> String {
@@ -143,7 +107,7 @@ final class ReaderFind {
 
     func register(_ webView: ReaderWebView, for messageID: String) {
         webViews[messageID] = WeakWebView(view: webView)
-        if !needles.isEmpty || webView.hasFindHighlights { apply(to: webView, messageID: messageID) }
+        if (isOpen && !query.isEmpty) || webView.hasFindHighlights { apply(to: webView, messageID: messageID) }
     }
 
     func unregister(_ webView: ReaderWebView, for messageID: String) {
@@ -158,11 +122,11 @@ final class ReaderFind {
 
     @discardableResult
     private func apply(to webView: ReaderWebView, messageID: String) -> Task<Double?, Never> {
-        let needles = needles
+        let text = isOpen ? query : ""
         let index = currentMatch?.messageID == messageID ? currentMatch?.index ?? -1 : -1
-        webView.hasFindHighlights = !needles.isEmpty
+        webView.hasFindHighlights = !text.isEmpty
         return Task { @MainActor in
-            let value = try? await webView.callAsyncJavaScript(FindText.highlightScript, arguments: ["needles": needles, "current": index], contentWorld: .defaultClient)
+            let value = try? await webView.callAsyncJavaScript(FindText.highlightScript, arguments: ["query": text, "current": index], contentWorld: .defaultClient)
             guard let number = value as? NSNumber, number.doubleValue >= 0 else { return nil }
             return number.doubleValue
         }
@@ -173,7 +137,7 @@ final class ReaderFind {
         guard let body = reader?.bodies[match.messageID]?.loaded else { return nil }
         if let lines = body.rendered.plainText {
             let text = FindText.plainText(lines)
-            let ranges = FindText.ranges(of: needles, in: text)
+            let ranges = FindText.ranges(of: query, in: text)
             guard match.index < ranges.count, !text.isEmpty else { return nil }
             let fraction = Double(text.utf16.distance(from: text.startIndex, to: ranges[match.index].lowerBound)) / Double(text.utf16.count)
             return fraction * bodyHeight

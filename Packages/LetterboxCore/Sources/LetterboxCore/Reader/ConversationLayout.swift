@@ -4,15 +4,9 @@ import Foundation
 public enum ConversationPresentation: Sendable, Equatable {
     /// Mail.app's stack: every message as a full card.
     case mailStack
-    /// A lens item's state card above every email of the item.
-    case lens(LensItem)
 
     public static func choose(for conversation: Conversation, messages: [CachedMessage]) -> ConversationPresentation {
-        (conversation.lens ?? conversation.inlineLens).map { .lens($0) } ?? .mailStack
-    }
-
-    public var lensItem: LensItem? {
-        if case .lens(let item) = self { item } else { nil }
+        .mailStack
     }
 }
 

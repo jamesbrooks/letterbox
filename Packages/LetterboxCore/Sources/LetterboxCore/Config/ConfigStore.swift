@@ -31,8 +31,6 @@ public final class ConfigStore {
     private let platform: Platform
     private let watchLatency: TimeInterval
     @ObservationIgnored private var watcher: FolderWatcher?
-    /// Changes each loaded config before it's used, as demo mode does to add its lens folder.
-    @ObservationIgnored public var adjust: (@MainActor (AppConfig) -> AppConfig)?
     @ObservationIgnored private var generation = 0
 
     public init(folder: ConfigFolder, access: ConfigAccess = .platformDefault, platform: Platform = .current, watchLatency: TimeInterval = 0.25) {
@@ -121,7 +119,7 @@ public final class ConfigStore {
 
     private func apply(_ loaded: Loaded) {
         if !hasLoaded { hasLoaded = true }
-        if let parsed = loaded.config.map({ adjust?($0) ?? $0 }), parsed != config { config = parsed }
+        if let parsed = loaded.config, parsed != config { config = parsed }
         if let parsed = loaded.theme, parsed != theme { theme = parsed }
         let problem = loaded.problem ?? config.shortcuts.problems.first
         if problem != self.error { self.error = problem }

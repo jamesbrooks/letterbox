@@ -27,16 +27,10 @@ struct ConversationScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: isThread ? 10 : 16) {
-                if conversation.lens == nil {
-                    Text(conversation.subject)
-                        .font(.title2.bold())
-                        .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
-                        .padding(.top, 8)
-                }
-                if let item = reader.presentation.lensItem {
-                    LensCard(item: item, model: model) { archiveAll(item) }
-                        .padding(.top, 8)
-                }
+                Text(conversation.subject)
+                    .font(.title2.bold())
+                    .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
+                    .padding(.top, 8)
                 Text(countLabel)
                     .accessibilityIdentifier("open-\(conversation.id)")
                     .font(.footnote.weight(.semibold))
@@ -44,7 +38,7 @@ struct ConversationScreen: View {
                     .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
                     .id("header")
                 ForEach(reader.messages, id: \.messageID) { message in
-                    MessageCard(message: message, model: model, inThread: isThread, isLive: live.contains(message.messageID), isFocused: isThread && reader.focusedID == message.messageID, preview: $preview, edit: { model.editDraft(message) })
+                    MessageCard(message: message, reader: reader, inThread: isThread, isLive: live.contains(message.messageID), isFocused: isThread && reader.focusedID == message.messageID, preview: $preview, edit: { model.editDraft(message) })
                         .id(message.messageID)
                         .onScrollVisibilityChange(threshold: 0.01) { isVisible in
                             if isVisible { visible.insert(message.messageID) } else { visible.remove(message.messageID) }
@@ -82,8 +76,6 @@ struct ConversationScreen: View {
         var selection = ListSelection()
         selection.select(conversation.id)
         model.mail.listSelection = selection
-        reader.lensIdentity = model.mail.lensIdentity
-        reader.lensKinds = model.mail.lensKinds
         reader.show(conversation)
     }
 
@@ -124,13 +116,6 @@ struct ConversationScreen: View {
         let next = action.removesFromList ? model.mail.nextConversation(after: conversation.id) : nil
         model.run(action, on: [conversation.id])
         if action.removesFromList { show(next) }
-    }
-
-    /// The lens card's Archive All, which takes this conversation with it, so the next one opens.
-    private func archiveAll(_ item: LensItem) {
-        let next = model.mail.nextConversation(after: conversation.id)
-        model.archive(item)
-        show(next)
     }
 
     private func advance() {
@@ -189,7 +174,7 @@ struct ConversationScreen: View {
 private struct MessageCard: View {
     @Environment(\.theme) private var theme
     let message: CachedMessage
-    let model: AppModel
+    let reader: ReaderStore
     /// Only threads of two or more draw each message as a card; a lone message sits on the reader.
     let inThread: Bool
     let isLive: Bool
@@ -201,8 +186,6 @@ private struct MessageCard: View {
     static let edge: CGFloat = 8
     static let singleInset: CGFloat = 16
     static let cardInset: CGFloat = 14
-
-    private var reader: ReaderStore { model.reader }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -223,19 +206,6 @@ private struct MessageCard: View {
                         .accessibilityIdentifier("editDraft")
                 }
                 .padding(.top, 12)
-            }
-            let banners = reader.banners(for: message)
-            if banners.code != nil || banners.signInLink != nil {
-                CodeBar(banners: banners)
-                    .padding(.top, 12)
-            }
-            if let invite = banners.invite {
-                InviteBar(invite: invite, clashes: banners.clashes, message: message, reader: reader, preview: $preview)
-                    .padding(.top, 12)
-            }
-            if banners.unsubscribe != nil {
-                ListBar(message: message, banners: banners, model: model)
-                    .padding(.top, 12)
             }
             let body = reader.bodies[message.messageID]
             if body?.loaded?.rendered.blockedRemoteContent == true {
