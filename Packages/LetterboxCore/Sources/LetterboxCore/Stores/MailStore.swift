@@ -411,6 +411,83 @@ public final class MailStore {
         for accountID in Set(targets.map(\.accountID)) { requestSync(accountID) }
     }
 
+    // MARK: Delete all
+
+    /// The labels Delete All bins: a user label or a folder made only of user labels; nil for anything else.
+    public func labelsToDelete(_ mailbox: MailboxSelection) -> [AccountLabel]? {
+        let labels: [AccountLabel] = switch mailbox {
+        case .label(let id, let label): [AccountLabel(accountID: id, label: label)]
+        case .folder(_, let labels): labels
+        case .unified, .account: []
+        }
+        guard !labels.isEmpty, labels.allSatisfy({ $0.label.type != "system" && LabelNames.mailbox(for: $0.label.id) == nil }) else { return nil }
+        return labels
+    }
+
+    /// The mailbox waiting on Delete All's confirmation.
+    public var deleteAllRequest: MailboxSelection?
+
+    /// The confirmation's question, with Gmail's conversation count when it has one.
+    public func deleteAllPrompt(for mailbox: MailboxSelection) -> String {
+        let name = title(for: mailbox)
+        let counts = (labelsToDelete(mailbox) ?? []).map { labelCounts[$0.accountID]?[$0.label.id]?.total }
+        guard !counts.isEmpty, !counts.contains(where: { $0 == nil }) else { return "Move all conversations in \(name) to the Bin?" }
+        let count = counts.compactMap { $0 }.reduce(0, +)
+        return "Move \(count.formatted()) \(count == 1 ? "conversation" : "conversations") in \(name) to the Bin?"
+    }
+
+    /// Bins everything in a label or folder: at once on screen and in the cache, then on Gmail, then a sync confirms.
+    /// If Gmail refuses, exactly what changed locally is put back. There's no undo; the mail is in the Bin.
+    public func deleteAll(_ mailbox: MailboxSelection) async {
+        guard let services, let targets = labelsToDelete(mailbox) else { return }
+        var local: [AccountLabel: MailCache.LocalTrash] = [:]
+        for target in targets {
+            local[target] = try? services.cache.trashLocally(labelID: target.label.id, accountID: target.accountID)
+        }
+        var shown: [AccountLabel: Set<String>] = [:]
+        labelMessages = labelMessages.map { message in
+            guard !message.has("TRASH"), let target = targets.first(where: { $0.accountID == message.accountID && message.has($0.label.id) }) else { return message }
+            shown[target, default: []].insert(message.messageID)
+            var message = message
+            message.labelIDs.append("TRASH")
+            return message
+        }
+        listSelection.clear()
+        rebuildList()
+
+        let jobs = targets.map { ($0, services.service(for: $0.accountID, limit: config.sync.recentMessages).engine) }
+        let failures = await withTaskGroup(of: (AccountLabel, String)?.self) { group in
+            for (target, engine) in jobs {
+                group.addTask {
+                    do {
+                        _ = try await engine.trashAll(labelID: target.label.id)
+                        return nil
+                    } catch {
+                        return (target, error.localizedDescription)
+                    }
+                }
+            }
+            var failures: [(AccountLabel, String)] = []
+            for await failure in group { if let failure { failures.append(failure) } }
+            return failures
+        }
+        for (target, _) in failures {
+            if let change = local[target] { try? services.cache.undoTrash(change, labelID: target.label.id, accountID: target.accountID) }
+            let ids = shown[target] ?? []
+            labelMessages = labelMessages.map { message in
+                guard message.accountID == target.accountID, ids.contains(message.messageID) else { return message }
+                var message = message
+                message.labelIDs.removeAll { $0 == "TRASH" }
+                return message
+            }
+        }
+        if let failure = failures.first?.1 {
+            notice = "Couldn't delete all: \(failure)"
+            rebuildList()
+        }
+        for accountID in Set(targets.map(\.accountID)) { requestSync(accountID) }
+    }
+
     // MARK: Sync
 
     public func syncAll() {

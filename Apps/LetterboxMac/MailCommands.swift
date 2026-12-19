@@ -123,6 +123,9 @@ struct MailCommands: Commands {
                 .disabled(mail?.isConfigured != true)
             Button("Mark All as Read") { mail?.markAllReadRequest = mail?.selection }
                 .disabled(mail.map { $0.unreadCount(of: $0.selection) == 0 } ?? true)
+            Divider()
+            Button("Delete All…") { mail?.deleteAllRequest = mail?.selection }
+                .disabled(mail.map { $0.labelsToDelete($0.selection) == nil } ?? true)
             #if DEBUG
             if let simulate = mail?.services?.simulateNewMail {
                 Divider()
@@ -163,6 +166,25 @@ struct MailCommands: Commands {
             Button("Delete") { model?.delete() }
                 .keyboardShortcut(shortcut(.delete))
                 .disabled(!hasSelection)
+        }
+    }
+}
+
+extension View {
+    /// Asks before Delete All, which bins a whole label and can't be undone.
+    func deleteAllConfirmation(_ mail: MailStore?) -> some View {
+        let request = mail?.deleteAllRequest
+        return alert(
+            request.flatMap { mail?.deleteAllPrompt(for: $0) } ?? "",
+            isPresented: Binding(get: { request != nil }, set: { if !$0 { mail?.deleteAllRequest = nil } })
+        ) {
+            Button("Delete All", role: .destructive) {
+                guard let mail, let request else { return }
+                Task { await mail.deleteAll(request) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This can't be undone.")
         }
     }
 }

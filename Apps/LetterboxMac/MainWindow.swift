@@ -50,6 +50,7 @@ struct MainWindow: View {
             }
         }
         .markAllReadConfirmation(model?.mail)
+        .deleteAllConfirmation(model?.mail)
     }
 
     private var paneBorder: some View {

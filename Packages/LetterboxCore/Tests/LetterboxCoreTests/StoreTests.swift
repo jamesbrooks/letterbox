@@ -252,6 +252,36 @@ struct StoreTests {
         #expect(store.listProgress == nil)
     }
 
+    @Test func deleteAllBinsALabelsMailAndPutsItBackWhenGmailRefuses() async throws {
+        server.addAccount("me@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_1", name: "PRs")])
+        for index in 0 ..< 3 {
+            server.add(FakeGmailServer.Message(id: "p\(index)", labelIDs: ["Label_1"] + (index == 0 ? ["INBOX", "UNREAD"] : []), subject: "PR \(index)", date: .now.addingTimeInterval(-Double(index) * 60)), to: "me@example.com")
+        }
+        try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
+        let store = MailStore(services: services)
+        store.apply(config)
+        let label = GmailLabel(id: "Label_1", name: "PRs")
+        #expect(await waitUntil { store.unreadCount(labelID: "Label_1", accountID: "personal") == 1 })
+        #expect(store.labelsToDelete(.unified(.inbox)) == nil)
+        #expect(store.labelsToDelete(.folder("Mixed", [AccountLabel(accountID: "personal", label: GmailLabel(id: "INBOX", name: "INBOX", type: "system")), AccountLabel(accountID: "personal", label: label)])) == nil)
+
+        store.selection = .label("personal", label)
+        #expect(await waitUntil { store.listCount == 3 && store.listTotal == 3 })
+        #expect(store.deleteAllPrompt(for: store.selection) == "Move 3 conversations in PRs to the Bin?")
+
+        server.failNext(pathContains: "batchModify", status: 400)
+        await store.deleteAll(store.selection)
+        #expect(store.notice?.hasPrefix("Couldn't delete all") == true)
+        #expect(store.listCount == 3)
+        #expect(try services.cache.message("p0", accountID: "personal")?.has("TRASH") == false)
+
+        await store.deleteAll(store.selection)
+        #expect(store.listCount == 0)
+        #expect((0 ..< 3).allSatisfy { server.message("p\($0)", in: "me@example.com")?.labelIDs.contains("TRASH") == true })
+        #expect(try services.cache.message("p0", accountID: "personal")?.has("TRASH") == true)
+        #expect(await waitUntil { store.unreadCount(.inbox) == 0 })
+    }
+
     @Test func markAllReadPutsBackWhatItPredictedWhenGmailRefuses() async throws {
         try tokens.setRefreshToken(server.issueRefreshToken(for: "me@example.com"), for: "personal")
         let store = MailStore(services: services)

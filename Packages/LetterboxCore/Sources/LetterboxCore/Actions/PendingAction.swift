@@ -263,6 +263,49 @@ extension MailCache {
         }
     }
 
+    /// What binning a label changed in the cache, so a failure can put it back exactly.
+    public struct LocalTrash: Sendable {
+        var messageIDs: [String]
+        var threadsUnread: Int?
+        var threadsTotal: Int?
+    }
+
+    /// Bins a label's cached messages and zeroes its counts at once, ahead of Gmail.
+    public func trashLocally(labelID: String, accountID: String) throws -> LocalTrash {
+        try writer.write { db in
+            let messages = try CachedMessage.filter(Column("accountID") == accountID).fetchAll(db).filter { $0.has(labelID) && !$0.has("TRASH") }
+            for var message in messages {
+                message.labelIDs.append("TRASH")
+                try message.update(db)
+            }
+            var change = LocalTrash(messageIDs: messages.map(\.messageID))
+            if var label = try LabelRecord.fetchOne(db, key: ["accountID": accountID, "labelID": labelID]) {
+                change.threadsUnread = label.threadsUnread
+                change.threadsTotal = label.threadsTotal
+                if label.threadsUnread != nil { label.threadsUnread = 0 }
+                if label.threadsTotal != nil { label.threadsTotal = 0 }
+                try label.update(db)
+            }
+            return change
+        }
+    }
+
+    /// Undoes `trashLocally` after Gmail refused the change.
+    public func undoTrash(_ change: LocalTrash, labelID: String, accountID: String) throws {
+        try writer.write { db in
+            for id in change.messageIDs {
+                guard var message = try CachedMessage.fetchOne(db, key: ["accountID": accountID, "messageID": id]) else { continue }
+                message.labelIDs.removeAll { $0 == "TRASH" }
+                try message.update(db)
+            }
+            if var label = try LabelRecord.fetchOne(db, key: ["accountID": accountID, "labelID": labelID]) {
+                label.threadsUnread = change.threadsUnread ?? label.threadsUnread
+                label.threadsTotal = change.threadsTotal ?? label.threadsTotal
+                try label.update(db)
+            }
+        }
+    }
+
     /// Actions Gmail hasn't accepted yet, oldest first.
     public func pendingActions() throws -> [PendingAction] {
         try writer.read { db in try PendingAction.unsent.order(Column("id")).fetchAll(db) }

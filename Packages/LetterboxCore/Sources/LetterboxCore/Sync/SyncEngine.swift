@@ -240,6 +240,19 @@ extension SyncEngine {
         return ids.count
     }
 
+    /// Moves every message under a label to the Bin on Gmail, loaded or not; returns how many it moved.
+    public func trashAll(labelID: String) async throws -> Int {
+        var ids: [String] = []
+        var pageToken: String?
+        repeat {
+            let page = try await client.messages(labelIDs: [labelID], pageToken: pageToken, maxResults: 500)
+            ids += (page.messages ?? []).map(\.id)
+            pageToken = page.nextPageToken
+        } while pageToken != nil
+        if !ids.isEmpty { try await client.batchModify(messageIDs: ids, adding: ["TRASH"], removing: []) }
+        return ids.count
+    }
+
     /// One page of a label's threads, newest first; threads cached at the same history id are read from the cache, not fetched.
     public func fetchLabelPage(_ labelID: String, pageToken: String? = nil, maxThreads: Int = 50, progress: (@Sendable (_ fetched: Int, _ total: Int) -> Void)? = nil) async throws -> LabelPage {
         let list = try await client.threads(labelIDs: [labelID], pageToken: pageToken, maxResults: maxThreads)
