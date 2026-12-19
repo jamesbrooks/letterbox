@@ -254,10 +254,10 @@ private struct MessageCard: View {
     }
 
     /// The query and current match for a plain-text body while the find bar is open.
-    private var plainFind: (query: String, current: Int?)? {
-        guard let find = model?.find, find.isOpen, !find.query.isEmpty else { return nil }
+    private var plainFind: (needles: [String], current: Int?)? {
+        guard let find = model?.find, find.isOpen, !find.needles.isEmpty else { return nil }
         let match = find.currentMatch
-        return (find.query, match?.messageID == message.messageID ? match?.index : nil)
+        return (find.needles, match?.messageID == message.messageID ? match?.index : nil)
     }
 
     @ViewBuilder private func content(_ body: CardBody?) -> some View {
@@ -300,7 +300,7 @@ private struct MessageCard: View {
 private struct PlainTextBody: View {
     @Environment(\.theme) private var theme
     let lines: [PlainTextLine]
-    let find: (query: String, current: Int?)?
+    let find: (needles: [String], current: Int?)?
 
     var body: some View {
         Text(attributed)
@@ -323,7 +323,7 @@ private struct PlainTextBody: View {
         }
         guard let find else { return result }
         let text = String(result.characters)
-        for (index, range) in FindText.ranges(of: find.query, in: text).enumerated() {
+        for (index, range) in FindText.ranges(of: find.needles, in: text).enumerated() {
             guard let found = Range(range, in: result) else { continue }
             result[found].backgroundColor = index == find.current ? .yellow : Color(white: 0.84)
             result[found].foregroundColor = .black

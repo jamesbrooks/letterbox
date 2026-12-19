@@ -30,6 +30,16 @@ final class KeyMonitor {
         }
         guard window.identifier?.rawValue.hasPrefix("main") == true else { return false }
         if model.find.isOpen, handleFind(pressed, in: window, model: model) { return true }
+        if model.isSearchFocused, window.firstResponder is NSText {
+            if pressed == Shortcut(key: .returnKey, modifiers: [.command]), model.canAskSearch {
+                model.askSearch.ask()
+                return true
+            }
+            if pressed == Shortcut(key: .character("z"), modifiers: [.command]), model.askSearch.canUndo {
+                model.askSearch.restore()
+                return true
+            }
+        }
         if pressed == Shortcut(key: .returnKey, modifiers: []), model.isSearchFocused, model.mail.isSearching, window.firstResponder is NSText {
             model.focusList(selectingFirst: true)
             return true
@@ -47,6 +57,8 @@ final class KeyMonitor {
     private func handleFind(_ pressed: Shortcut, in window: NSWindow, model: AppModel) -> Bool {
         let inField = model.find.isFieldFocused && window.firstResponder is NSText
         switch pressed {
+        case Shortcut(key: .returnKey, modifiers: [.command]) where inField && model.find.canAsk:
+            model.find.askQuestion()
         case Shortcut(key: .returnKey, modifiers: []) where inField, Shortcut(key: .character("g"), modifiers: [.command]):
             model.find.next()
         case Shortcut(key: .returnKey, modifiers: [.shift]) where inField, Shortcut(key: .character("g"), modifiers: [.shift, .command]):

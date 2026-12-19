@@ -76,7 +76,9 @@ final class AppModel {
     /// A compose window is the key window, so mail actions stay out of its way.
     var isComposeKey = false
     @ObservationIgnored let composeWindows = ComposeWindows()
-    let find = ReaderFind()
+    let find: ReaderFind
+    /// ⌘Return in the search field: plain words to a query.
+    let askSearch: SearchAskStore
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
     /// The window is too narrow for the sidebar, so it's hidden though the person hasn't hidden it.
@@ -95,7 +97,13 @@ final class AppModel {
         mail = MailStore(services: services)
         reader = ReaderStore(loader: services?.bodyLoader)
         summary = SummaryStore(runner: services?.claude, loader: services?.bodyLoader)
+        let summarizer = services.flatMap { services in services.claude.map { ThreadSummarizer(runner: $0, loader: services.bodyLoader) } }
+        find = ReaderFind(ask: ThreadAskStore(asker: summarizer.map(ThreadAsker.init)))
+        let mail = mail
+        askSearch = SearchAskStore(asker: services?.claude.map { SearchAsker(runner: $0) }, context: { mail.searchAskContext() }, text: { mail.searchText }, setText: { mail.searchText = $0 })
     }
+
+    var canAskSearch: Bool { askSearch.isAvailable && config.ai.enabled }
 
     static func make(config: AppConfig) -> AppModel {
         #if DEBUG
@@ -115,6 +123,7 @@ final class AppModel {
     private func start(config: AppConfig) {
         self.config = config
         summary.config = config
+        find.aiEnabled = { [weak self] in self?.config.ai.enabled ?? false }
         composeWindows.model = self
         mail.notifier = { Notifier.shared.post($0) }
         Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }
