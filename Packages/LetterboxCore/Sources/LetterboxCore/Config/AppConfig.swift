@@ -24,8 +24,26 @@ public struct AppConfig: Equatable, Sendable {
     public var shortcuts = Shortcuts()
     public var sidebar = Sidebar()
     public var lenses = Lenses()
+    public var ai = AI()
 
     public init() {}
+
+    /// `[ai]`: quick Claude calls on the Mac through the logged-in `claude` CLI.
+    public struct AI: Equatable, Sendable {
+        public enum SummaryMode: String, Sendable, CaseIterable {
+            case auto, click
+        }
+
+        public var enabled = true
+        public var model = "claude-haiku-5-5"
+        public var effort = "low"
+        public var dailyLimit = 300
+        public var claudePath: String?
+        public var summary = SummaryMode.auto
+        public var summaryMinMessages = 4
+
+        public init() {}
+    }
 
     /// `[lenses] inline`: lenses whose state shows on rows and in the reader outside lens folders.
     public struct Lenses: Equatable, Sendable {

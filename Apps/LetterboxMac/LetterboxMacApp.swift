@@ -39,6 +39,7 @@ struct LetterboxMacApp: App {
                     model?.mail.apply(config)
                     model?.shortcuts = config.shortcuts
                     model?.config = config
+                    model?.summary.config = config
                     model?.reader.newestFirst = config.reader.newestFirst
                 }
                 .onChange(of: configStore.theme) { _, theme in
@@ -67,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class AppModel {
     let mail: MailStore
     let reader: ReaderStore
+    let summary: SummaryStore
     var isSearchFocused = false
     var shortcuts = Shortcuts()
     var config = AppConfig()
@@ -92,6 +94,7 @@ final class AppModel {
     private init(services: MailServices?) {
         mail = MailStore(services: services)
         reader = ReaderStore(loader: services?.bodyLoader)
+        summary = SummaryStore(runner: services?.claude, loader: services?.bodyLoader)
     }
 
     static func make(config: AppConfig) -> AppModel {
@@ -111,6 +114,7 @@ final class AppModel {
 
     private func start(config: AppConfig) {
         self.config = config
+        summary.config = config
         composeWindows.model = self
         mail.notifier = { Notifier.shared.post($0) }
         Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }

@@ -71,6 +71,15 @@ archive = "ctrl+cmd+a"
 # [lenses]
 # inline = ["orders"]   # lenses whose state pill and card show in every mailbox; [] turns it off
 
+# [ai]                          # Mac only: thread summaries through the logged-in claude CLI
+# enabled = true
+# model = "claude-haiku-5-5"
+# effort = "low"                # low, medium or high
+# daily_limit = 300             # calls a day
+# claude_path = "~/.local/bin/claude"   # optional; found by itself otherwise
+# summary = "auto"              # auto, or click to summarise only when asked
+# summary_min_messages = 4      # also any single message of 6,000 characters or more
+
 [macos]
 # any top-level key can be overridden per platform, e.g.
 # theme = "slate"

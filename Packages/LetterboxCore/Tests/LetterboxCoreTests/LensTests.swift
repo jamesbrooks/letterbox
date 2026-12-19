@@ -314,7 +314,7 @@ struct LensStoreTests {
         #expect(receipt?.name == "Archive")
         #expect(await waitUntil { store.listCount == 2 })
         for id in ["a", "b"] {
-            #expect(try services.cache.message(id, accountID: "work")?.has("Label_9") == false)
+            #expect(await waitUntil { (try? services.cache.message(id, accountID: "work")?.has("Label_9")) == false })
         }
         #expect(await waitUntil { server.message("b", in: "work@example.com")?.labelIDs.contains("Label_9") == false })
     }

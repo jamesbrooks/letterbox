@@ -35,6 +35,10 @@ struct ConversationView: View {
                     LensCard(item: item, model: model)
                         .padding(.top, 18)
                 }
+                if let summary = model?.summary, summary.state != .hidden {
+                    SummaryStrip(summary: summary)
+                        .padding(.top, 18)
+                }
                 Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(theme.color(.secondaryText))
@@ -86,6 +90,17 @@ struct ConversationView: View {
             scroll(to: request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
+        .onChange(of: summaryRow, initial: true) { _, _ in model?.summary.show(summaryConversation) }
+    }
+
+    /// The open thread's live row, so the summary follows new messages; the snapshot the reader opened if the row has gone.
+    private var summaryConversation: Conversation? {
+        guard let opened = reader.conversation else { return nil }
+        return model?.mail.conversation(id: opened.id) ?? opened
+    }
+
+    private var summaryRow: String {
+        summaryConversation.map { "\($0.id)|\($0.message.messageID)|\($0.count)" } ?? ""
     }
 
     private func contains(_ id: String) -> Bool { reader.messages.contains { $0.messageID == id } }
@@ -460,6 +475,58 @@ private struct ListBar: View {
             problem = await model?.unsubscribe(from: message)
             working = false
         }
+    }
+}
+
+/// The thread's TL;DR from Claude: up to three lines, a Summarise button in click mode, or why it couldn't.
+private struct SummaryStrip: View {
+    @Environment(\.theme) private var theme
+    let summary: SummaryStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                Text("Summary")
+                    .font(.system(size: 12, weight: .semibold))
+                if summary.state == .working {
+                    ProgressView().controlSize(.mini)
+                }
+                Spacer(minLength: 0)
+                switch summary.state {
+                case .offer:
+                    BannerButton(title: "Summarise", systemImage: nil) { summary.summarise() }
+                        .help("Ask Claude for a short summary of this conversation")
+                case .failed:
+                    BannerButton(title: "Try Again", systemImage: nil) { summary.summarise() }
+                default:
+                    EmptyView()
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(theme.color(.secondaryText))
+            switch summary.state {
+            case .done(let result):
+                ForEach(Array(result.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 13))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+            case .failed(let error):
+                Text(error.reason)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Metrics.flag)
+            default:
+                EmptyView()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.color(.toolbar), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("summary")
     }
 }
 

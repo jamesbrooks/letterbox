@@ -83,6 +83,9 @@ public enum ConfigParser {
                 if !config.lenses.inline.contains(kind) { config.lenses.inline.append(kind) }
             }
         }
+        if let ai = try root.table("ai") {
+            config.ai = try self.ai(from: ai)
+        }
         if let sidebar = try root.table("sidebar") {
             config.sidebar = try self.sidebar(from: sidebar, accountIDs: Set(config.accounts.map(\.id)))
         }
@@ -146,6 +149,36 @@ public enum ConfigParser {
         let rest = Mailbox.allCases.map { AppConfig.Favourite.mailbox($0) } + folders.map { .folder($0) }
         for favourite in rest where !favourites.contains(favourite) { favourites.append(favourite) }
         return AppConfig.Sidebar(favourites: favourites)
+    }
+
+    private static func ai(from table: TableReader) throws(ConfigError) -> AppConfig.AI {
+        var ai = AppConfig.AI()
+        ai.enabled = try table.bool("enabled") ?? ai.enabled
+        if let model = try table.string("model") {
+            guard !model.trimmingCharacters(in: .whitespaces).isEmpty else { throw table.error("model", "ai.model can't be empty; use a model name such as \"claude-haiku-5-5\"") }
+            ai.model = model
+        }
+        if let effort = try table.string("effort") {
+            guard ["low", "medium", "high"].contains(effort.lowercased()) else { throw table.error("effort", "ai.effort must be \"low\", \"medium\" or \"high\"") }
+            ai.effort = effort.lowercased()
+        }
+        if let limit = try table.int("daily_limit") {
+            guard limit >= 1 else { throw table.error("daily_limit", "ai.daily_limit must be 1 or more; use enabled = false to turn Claude off") }
+            ai.dailyLimit = limit
+        }
+        if let path = try table.string("claude_path") {
+            guard path.hasPrefix("/") || path.hasPrefix("~/") else { throw table.error("claude_path", "ai.claude_path must be a full path, such as \"~/.local/bin/claude\"") }
+            ai.claudePath = path
+        }
+        if let summary = try table.string("summary") {
+            guard let mode = AppConfig.AI.SummaryMode(rawValue: summary.lowercased()) else { throw table.error("summary", "ai.summary must be \"auto\" or \"click\"") }
+            ai.summary = mode
+        }
+        if let minimum = try table.int("summary_min_messages") {
+            guard minimum >= 2 else { throw table.error("summary_min_messages", "ai.summary_min_messages must be 2 or more") }
+            ai.summaryMinMessages = minimum
+        }
+        return ai
     }
 
     private static func account(from table: TableReader) throws(ConfigError) -> AppConfig.Account {

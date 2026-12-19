@@ -362,6 +362,9 @@ public final class MailCache: Sendable {
         migrator.registerMigration("v17-tasks-lens") { db in
             try addTasks(db)
         }
+        migrator.registerMigration("v18-ai") { db in
+            try createAI(db)
+        }
         return migrator
     }
 
