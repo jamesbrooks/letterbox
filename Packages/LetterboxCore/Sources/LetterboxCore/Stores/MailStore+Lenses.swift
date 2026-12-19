@@ -164,9 +164,14 @@ extension MailStore {
 
     /// Settings saved or removed the Bitbucket token.
     public func bitbucketAccessChanged() {
+        liveAccessChanged([.bitbucket])
+    }
+
+    /// New, changed or removed tokens: drop the notices and let the next ask fetch again.
+    func liveAccessChanged(_ providers: Set<LensProvider>) {
         guard let refresher = services?.liveRefresher else { return }
         Task {
-            await refresher.accessChanged(.bitbucket)
+            for provider in providers { await refresher.accessChanged(provider) }
             rebuildList()
         }
     }

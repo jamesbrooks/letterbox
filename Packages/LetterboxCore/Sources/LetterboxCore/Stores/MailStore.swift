@@ -230,7 +230,7 @@ public final class MailStore {
         let accountsChanged = config.accounts.map(\.id) != self.config.accounts.map(\.id) || config.accounts.map(\.gmail) != self.config.accounts.map(\.gmail)
         let pollChanged = config.sync.pollMinutes != self.config.sync.pollMinutes
         self.config = config
-        services?.setConfig(config)
+        let liveChanged = services?.setConfig(config) ?? []
         services?.setBodyLimit(megabytes: config.sync.bodyCacheMB)
         services?.setLoadsRemoteImages(config.reader.loadRemoteImages)
         if accountsChanged || accounts.isEmpty {
@@ -253,6 +253,7 @@ public final class MailStore {
         if pollChanged || poller == nil { startPolling() }
         updatePinnedLabels()
         configurePush()
+        if !liveChanged.isEmpty { liveAccessChanged(liveChanged) }
     }
 
     private func startObserving() {

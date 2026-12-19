@@ -18,8 +18,8 @@ public actor LensLiveRefresher {
     public static let maxRunning = 4
 
     let cache: MailCache
-    let bitbucket: BitbucketClient?
-    let github: GitHubClient?
+    /// Read on every use, so a config reload's tokens apply at once.
+    let clients: @Sendable () -> LiveClients
     let now: @Sendable () -> Date
     private var me = LensIdentity(names: [])
     private var lastTry: [String: Date] = [:]
@@ -34,11 +34,15 @@ public actor LensLiveRefresher {
     /// The most fetches that ran at once; tests check the limit with it.
     public private(set) var peakRunning = 0
 
-    public init(cache: MailCache, bitbucket: BitbucketClient?, github: GitHubClient?, now: @escaping @Sendable () -> Date = { .now }) {
+    public init(cache: MailCache, clients: @escaping @Sendable () -> LiveClients, now: @escaping @Sendable () -> Date = { .now }) {
         self.cache = cache
-        self.bitbucket = bitbucket
-        self.github = github
+        self.clients = clients
         self.now = now
+    }
+
+    public init(cache: MailCache, bitbucket: BitbucketClient?, github: GitHubClient?, now: @escaping @Sendable () -> Date = { .now }) {
+        let fixed = LiveClients(bitbucket: bitbucket, github: github)
+        self.init(cache: cache, clients: { fixed }, now: now)
     }
 
     public func setNoticeHandler(_ handler: @escaping @Sendable ([LensProvider: String]) -> Void) {
@@ -75,9 +79,10 @@ public actor LensLiveRefresher {
     }
 
     private func source(for provider: LensProvider) -> Bool {
-        switch provider {
-        case .bitbucket: bitbucket != nil
-        case .github: github != nil
+        let clients = clients()
+        return switch provider {
+        case .bitbucket: clients.bitbucket != nil
+        case .github: clients.github != nil
         case .jira, .asana, .shop: false
         }
     }
@@ -100,11 +105,12 @@ public actor LensLiveRefresher {
     private func fetch(_ target: LiveTarget) async {
         let started = now()
         do {
+            let clients = clients()
             let live: LivePullRequest
-            switch target.provider {
-            case .bitbucket: live = try await bitbucket!.pullRequest(target, me: me, now: started)
-            case .github: live = try await github!.pullRequest(target, now: started)
-            case .jira, .asana, .shop: return
+            switch (target.provider, clients.bitbucket, clients.github) {
+            case (.bitbucket, let bitbucket?, _): live = try await bitbucket.pullRequest(target, me: me, now: started)
+            case (.github, _, let github?): live = try await github.pullRequest(target, now: started)
+            default: throw LiveStateError.failed("No source for \(target.provider)")
             }
             try cache.setLive(live, for: target.key)
             setNotice(nil, for: target.provider)
@@ -126,5 +132,16 @@ public actor LensLiveRefresher {
         guard notices[provider] != message else { return }
         notices[provider] = message
         onNotices?(notices)
+    }
+}
+
+/// The clients live state is read through right now; nil turns a provider off without a notice.
+public struct LiveClients: Sendable {
+    public var bitbucket: BitbucketClient?
+    public var github: GitHubClient?
+
+    public init(bitbucket: BitbucketClient?, github: GitHubClient?) {
+        self.bitbucket = bitbucket
+        self.github = github
     }
 }

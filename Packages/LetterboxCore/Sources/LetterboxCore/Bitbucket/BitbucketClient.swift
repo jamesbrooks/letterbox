@@ -4,11 +4,14 @@ import Foundation
 public struct BitbucketClient: Sendable {
     let transport: any HTTPTransport
     let credentials: any BitbucketCredentialStore
+    /// Where the token came from, for the notice when it's missing or turned down.
+    let fromConfig: Bool
     static let base = URL(string: "https://api.bitbucket.org/2.0/repositories/")!
 
-    public init(transport: any HTTPTransport, credentials: any BitbucketCredentialStore) {
+    public init(transport: any HTTPTransport, credentials: any BitbucketCredentialStore, fromConfig: Bool = false) {
         self.transport = transport
         self.credentials = credentials
+        self.fromConfig = fromConfig
     }
 
     public func pullRequest(_ target: LiveTarget, me: LensIdentity, now: Date) async throws -> LivePullRequest {
@@ -35,7 +38,7 @@ public struct BitbucketClient: Sendable {
         let (data, response) = try await transport.send(request)
         switch response.statusCode {
         case 200..<300: break
-        case 401, 403: throw LiveStateError.unavailable("Bitbucket turned the token down. Check it in Settings")
+        case 401, 403: throw LiveStateError.unavailable(fromConfig ? "Bitbucket turned the token down. Check bitbucket.token in config.toml" : "Bitbucket turned the token down. Check it in Settings")
         default: throw LiveStateError.failed("Bitbucket answered \(response.statusCode)")
         }
         do {

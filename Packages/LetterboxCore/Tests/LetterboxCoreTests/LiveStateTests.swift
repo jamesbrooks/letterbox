@@ -346,7 +346,7 @@ struct LiveLensStoreTests {
 
     init() throws {
         let pacing = VirtualClock()
-        let live = LiveSources(bitbucketTransport: http, bitbucketCredentials: MemoryBitbucketCredentialStore(BitbucketCredentials(username: "robin", token: "t")), gh: nil)
+        let live = LiveSources(transport: http, bitbucketCredentials: MemoryBitbucketCredentialStore(BitbucketCredentials(username: "robin", token: "t")), gh: nil)
         services = MailServices(cache: try MailCache.inMemory(), transport: server, tokenStore: tokens, oauth: OAuthConfiguration(clientID: testClientID)!, live: live, now: { .now }, sleep: pacing.sleep)
         server.addAccount("work@example.com", labels: FakeGmailServer.defaultLabels + [GmailLabel(id: "Label_9", name: "Pull Requests")])
         try tokens.setRefreshToken(server.issueRefreshToken(for: "work@example.com"), for: "work")
@@ -395,5 +395,158 @@ struct LiveLensStoreTests {
         #expect(try services.cache.lensRecords()[key]?.state == .open)
         #expect(await waitUntil { store.listCount == 0 })
         #expect(await waitUntil { server.message("a", in: "work@example.com")?.labelIDs.contains("Label_9") == false })
+    }
+}
+
+/// Answers GitHub REST paths from a table and records every request.
+final class FakeGitHubHTTP: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [String: (Int, Data)] = [:]
+    private var log: [URLRequest] = []
+
+    var requests: [URLRequest] { lock.withLock { log } }
+
+    func answer(_ path: String, _ json: String, status: Int = 200) {
+        lock.withLock { answers["/" + path] = (status, Data(json.utf8)) }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        lock.withLock { log.append(request) }
+        let (status, data) = lock.withLock { answers[request.url!.path] } ?? (404, Data(#"{"message": "Not Found"}"#.utf8))
+        return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+    }
+}
+
+private func fakeGitHubHTTP(pr: String, reviews: String = "[]", login: String = "robin-ash") -> FakeGitHubHTTP {
+    let http = FakeGitHubHTTP()
+    http.answer("user", #"{"login": "\#(login)"}"#)
+    http.answer("repos/pippin-labs/garden-planner/pulls/31", pr)
+    http.answer("repos/pippin-labs/garden-planner/pulls/31/reviews", reviews)
+    http.answer("repos/pippin-labs/garden-planner/commits/abc123/status", #"{"state": "success", "total_count": 1, "statuses": [{"state": "success"}]}"#)
+    http.answer("repos/pippin-labs/garden-planner/commits/abc123/check-runs", #"{"total_count": 1, "check_runs": [{"status": "completed", "conclusion": "failure"}]}"#)
+    return http
+}
+
+struct GitHubRESTTests {
+    @Test func readsTheSameJSONWithABearerTokenAndOnlyGETs() async throws {
+        let http = fakeGitHubHTTP(pr: githubPR(requested: ["robin-ash"]), reviews: #"[{"user": {"login": "samlee"}, "state": "APPROVED"}]"#)
+        let live = try await GitHubClient(transport: http, token: "ghp_fake").pullRequest(ghTarget, now: now)
+        #expect(live.reviewers.map(\.name) == ["robin-ash", "samlee"])
+        #expect(live.reviewers[0].isMe)
+        #expect(live.group() == .needsYou)
+        #expect(live.build == .failed)
+        #expect(live.mergeable == .clean)
+        #expect(http.requests.map { $0.url!.path } == ["/user", "/repos/pippin-labs/garden-planner/pulls/31", "/repos/pippin-labs/garden-planner/pulls/31/reviews", "/repos/pippin-labs/garden-planner/commits/abc123/status", "/repos/pippin-labs/garden-planner/commits/abc123/check-runs"])
+        for request in http.requests {
+            #expect(request.httpMethod == "GET")
+            #expect(request.httpBody == nil)
+            #expect(request.url?.host() == "api.github.com")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer ghp_fake")
+        }
+    }
+
+    @Test func aRejectedTokenIsUnavailableAndMissingCheckAccessKeepsTheRest() async throws {
+        let rejected = fakeGitHubHTTP(pr: githubPR())
+        rejected.answer("repos/pippin-labs/garden-planner/pulls/31", "{}", status: 401)
+        await #expect(throws: LiveStateError.unavailable("GitHub turned the token down. Check github.token in config.toml")) {
+            try await GitHubClient(transport: rejected, token: "ghp_fake").pullRequest(ghTarget, now: now)
+        }
+
+        let noChecks = fakeGitHubHTTP(pr: githubPR())
+        noChecks.answer("repos/pippin-labs/garden-planner/commits/abc123/check-runs", #"{"message": "Resource not accessible"}"#, status: 403)
+        let live = try await GitHubClient(transport: noChecks, token: "ghp_fake").pullRequest(ghTarget, now: now)
+        #expect(live.build == .passed)
+    }
+}
+
+struct LiveConfigTests {
+    @Test func parsesTokensAndNeverPrintsThem() throws {
+        let text = """
+        [bitbucket]
+        username = "robin"
+        token = "bb-secret-1"
+
+        [github]
+        token = "gh-secret-2"
+        """
+        let config = try ConfigParser.parse(text, platform: .ios)
+        #expect(config.bitbucket.credentials == BitbucketCredentials(username: "robin", token: "bb-secret-1"))
+        #expect(config.github.token?.value == "gh-secret-2")
+        for printed in [String(describing: config), String(reflecting: config), "\(config.bitbucket) \(config.github)", { var out = ""; dump(config, to: &out); return out }()] {
+            #expect(!printed.contains("secret"))
+        }
+        #expect(try ConfigParser.parse("[github]\ntoken = \"  \"", platform: .macos).github.token == nil)
+        #expect(try ConfigParser.parse("[ios.github]\ntoken = \"phone\"", platform: .ios).github.token?.value == "phone")
+        #expect(try ConfigParser.parse("[ios.github]\ntoken = \"phone\"", platform: .macos).github.token == nil)
+    }
+
+    @Test func wrongTypesAndHalfABitbucketLoginAreLineNumberedErrors() {
+        let cases: [(String, Int, String)] = [
+            ("theme = \"baseline\"\n[github]\ntoken = 42", 3, "github.token"),
+            ("[bitbucket]\nusername = \"robin\"\ntoken = true", 3, "bitbucket.token"),
+            ("[bitbucket]\n\nusername = \"robin\"", 3, "bitbucket.token too"),
+            ("[bitbucket]\ntoken = \"t\"", 2, "bitbucket.username too"),
+        ]
+        for (text, line, words) in cases {
+            #expect(performing: { try ConfigParser.parse(text, platform: .macos) }, throws: { error in
+                let error = error as? ConfigError
+                return error?.line == line && error?.problem.contains(words) == true && error?.problem.contains("\"t\"") == false
+            })
+        }
+    }
+
+    @Test func configTokensSwitchSourcesWithoutARestart() async throws {
+        let cache = try LensLiveRefresherTests().makeCache(keys: [482])
+        let http = FakeBitbucket()
+        http.pr("harbourline/booking-api", 482, bitbucketPR(state: "MERGED", closedBy: "Mia Torres"))
+        let services = MailServices(cache: cache, transport: http, tokenStore: MemoryTokenStore(), oauth: OAuthConfiguration(clientID: testClientID)!, live: LiveSources(transport: http, bitbucketCredentials: nil, gh: nil), now: { now })
+        let refresher = try #require(services.liveRefresher)
+        let notices = Locked<[LensProvider: String]>([:])
+        await refresher.setNoticeHandler { found in notices.withLock { $0 = found } }
+        let key = "bitbucket:harbourline/booking-api#482"
+
+        await refresher.refresh([key], reason: .newMail, me: me)
+        await refresher.waitUntilIdle()
+        #expect(http.requests.isEmpty)
+        #expect(notices.withLock { $0.isEmpty })
+
+        var config = AppConfig()
+        config.bitbucket = AppConfig.Bitbucket(username: "robin", token: APIToken("from-config"))
+        #expect(services.setConfig(config) == [.bitbucket])
+        #expect(services.setConfig(config) == [])
+        await refresher.refresh([key], reason: .newMail, me: me)
+        await refresher.waitUntilIdle()
+        #expect(http.requests.first?.value(forHTTPHeaderField: "Authorization") == "Basic " + Data("robin:from-config".utf8).base64EncodedString())
+        #expect(try cache.lensRecords()[key]?.live?.state == .merged)
+
+        #expect(services.setConfig(AppConfig()) == [.bitbucket])
+        let sent = http.requests.count
+        await refresher.refresh([key], reason: .newMail, me: me)
+        await refresher.waitUntilIdle()
+        #expect(http.requests.count == sent)
+    }
+
+    @Test func theMacFallsBackToTheKeychainItem() async throws {
+        let cache = try LensLiveRefresherTests().makeCache(keys: [482])
+        let http = FakeBitbucket()
+        http.pr("harbourline/booking-api", 482, bitbucketPR())
+        let keychain = MemoryBitbucketCredentialStore(BitbucketCredentials(username: "kit", token: "from-keychain"))
+        let services = MailServices(cache: cache, transport: http, tokenStore: MemoryTokenStore(), oauth: OAuthConfiguration(clientID: testClientID)!, live: LiveSources(transport: http, bitbucketCredentials: keychain, gh: nil), now: { now })
+        let refresher = try #require(services.liveRefresher)
+        let key = "bitbucket:harbourline/booking-api#482"
+        let basic = { (login: String) in "Basic " + Data(login.utf8).base64EncodedString() }
+
+        var config = AppConfig()
+        config.bitbucket = AppConfig.Bitbucket(username: "robin", token: APIToken("from-config"))
+        services.setConfig(config)
+        await refresher.refresh([key], reason: .newMail, me: me)
+        await refresher.waitUntilIdle()
+        #expect(http.requests.last?.value(forHTTPHeaderField: "Authorization") == basic("robin:from-config"))
+
+        services.setConfig(AppConfig())
+        await refresher.refresh([key], reason: .newMail, me: me)
+        await refresher.waitUntilIdle()
+        #expect(http.requests.last?.value(forHTTPHeaderField: "Authorization") == basic("kit:from-keychain"))
+        #expect(try services.bitbucketCredentials?.credentials()?.username == "kit")
     }
 }

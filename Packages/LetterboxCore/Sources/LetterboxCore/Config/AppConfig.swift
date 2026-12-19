@@ -25,8 +25,26 @@ public struct AppConfig: Equatable, Sendable {
     public var sidebar = Sidebar()
     public var lenses = Lenses()
     public var ai = AI()
+    public var bitbucket = Bitbucket()
+    public var github = GitHub()
 
     public init() {}
+
+    /// `[bitbucket]`: a read-only API token for live pull request state; on the Mac it wins over the Keychain item.
+    public struct Bitbucket: Equatable, Sendable {
+        public var username: String?
+        public var token: APIToken?
+
+        public var credentials: BitbucketCredentials? {
+            guard let username, let token else { return nil }
+            return BitbucketCredentials(username: username, token: token.value)
+        }
+    }
+
+    /// `[github]`: a read-only token for the REST API; on the Mac it wins over `gh`.
+    public struct GitHub: Equatable, Sendable {
+        public var token: APIToken?
+    }
 
     /// `[ai]`: quick Claude calls on the Mac through the logged-in `claude` CLI.
     public struct AI: Equatable, Sendable {
@@ -132,4 +150,17 @@ public struct AppConfig: Equatable, Sendable {
         public var accountID: String
         public var name: String
     }
+}
+
+/// A token read from the config; prints as `<redacted>` so it never lands in logs or dumps.
+public struct APIToken: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public let value: String
+
+    public init(_ value: String) {
+        self.value = value
+    }
+
+    public var description: String { "<redacted>" }
+    public var debugDescription: String { "<redacted>" }
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
 }

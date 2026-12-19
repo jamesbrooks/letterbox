@@ -80,6 +80,13 @@ archive = "ctrl+cmd+a"
 # summary = "auto"              # auto, or click to summarise only when asked
 # summary_min_messages = 4      # also any single message of 6,000 characters or more
 
+# [bitbucket]                   # live pull request state; read-only API token, wins over the Mac's Keychain item
+# username = "your-bitbucket-username"
+# token = "..."
+
+# [github]                      # live pull request state; read-only token, wins over the Mac's gh
+# token = "github_pat_..."
+
 [macos]
 # any top-level key can be overridden per platform, e.g.
 # theme = "slate"

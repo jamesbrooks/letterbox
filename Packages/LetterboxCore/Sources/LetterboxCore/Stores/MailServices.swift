@@ -40,6 +40,8 @@ public final class MailServices: Sendable {
     public let claude: ClaudeRunner?
     #endif
     private let config = Locked(AppConfig())
+    private let liveSources: LiveSources?
+    private let liveClients = Locked(LiveClients(bitbucket: nil, github: nil))
     /// Demo mode only: makes the fake server receive a new message.
     public let simulateNewMail: (@Sendable () -> Void)?
     private let state: Locked<[String: AccountService]>
@@ -72,14 +74,28 @@ public final class MailServices: Sendable {
         #if os(macOS)
         claude = (claudeCLI as? any ClaudeCLI).map { cli in ClaudeRunner(cli: cli, cache: cache, settings: { config.withLock { $0.ai } }, now: now) }
         #endif
-        liveRefresher = live.map { live in
-            LensLiveRefresher(
-                cache: cache,
-                bitbucket: live.bitbucketCredentials.map { BitbucketClient(transport: live.bitbucketTransport, credentials: $0) },
-                github: live.gh.map { GitHubClient(runner: $0) },
-                now: now
-            )
+        liveSources = live
+        let liveClients = liveClients
+        if let live {
+            liveClients.withLock { $0 = LiveClients(bitbucket: Self.bitbucketClient(live, AppConfig.Bitbucket()), github: Self.githubClient(live, AppConfig.GitHub())) }
         }
+        liveRefresher = live.map { _ in LensLiveRefresher(cache: cache, clients: { liveClients.withLock { $0 } }, now: now) }
+    }
+
+    /// Config tokens first; the Mac falls back to the Keychain item.
+    private static func bitbucketClient(_ live: LiveSources, _ config: AppConfig.Bitbucket) -> BitbucketClient? {
+        if let login = config.credentials {
+            return BitbucketClient(transport: live.transport, credentials: MemoryBitbucketCredentialStore(login), fromConfig: true)
+        }
+        return live.bitbucketCredentials.map { BitbucketClient(transport: live.transport, credentials: $0) }
+    }
+
+    /// The config token over HTTPS first; the Mac falls back to `gh`.
+    private static func githubClient(_ live: LiveSources, _ config: AppConfig.GitHub) -> GitHubClient? {
+        if let token = config.token {
+            return GitHubClient(transport: live.transport, token: token.value)
+        }
+        return live.gh.map { GitHubClient(runner: $0) }
     }
 
     /// Gmail clients for sending and drafts, at interactive priority.
@@ -99,8 +115,22 @@ public final class MailServices: Sendable {
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
     }
 
-    func setConfig(_ config: AppConfig) {
-        self.config.withLock { $0 = config }
+    /// Returns the providers whose live state tokens changed.
+    @discardableResult
+    func setConfig(_ config: AppConfig) -> Set<LensProvider> {
+        let old = self.config.withLock { old in
+            defer { old = config }
+            return old
+        }
+        guard let live = liveSources else { return [] }
+        var changed: Set<LensProvider> = []
+        if old.bitbucket != config.bitbucket { changed.insert(.bitbucket) }
+        if old.github != config.github { changed.insert(.github) }
+        liveClients.withLock { clients in
+            if changed.contains(.bitbucket) { clients.bitbucket = Self.bitbucketClient(live, config.bitbucket) }
+            if changed.contains(.github) { clients.github = Self.githubClient(live, config.github) }
+        }
+        return changed
     }
 
     public var currentConfig: AppConfig { config.withLock { $0 } }
@@ -173,24 +203,25 @@ var systemClaudeCLI: (any ClaudeCLIProvider)? {
     #endif
 }
 
-/// Where live pull request state comes from.
+/// Where live pull request state comes from when config.toml has no tokens; the transport serves the config tokens too.
 public struct LiveSources: Sendable {
-    public var bitbucketTransport: any HTTPTransport
+    public var transport: any HTTPTransport
     public var bitbucketCredentials: (any BitbucketCredentialStore)?
     public var gh: (any GHRunner)?
 
-    public init(bitbucketTransport: any HTTPTransport, bitbucketCredentials: (any BitbucketCredentialStore)?, gh: (any GHRunner)?) {
-        self.bitbucketTransport = bitbucketTransport
+    public init(transport: any HTTPTransport, bitbucketCredentials: (any BitbucketCredentialStore)?, gh: (any GHRunner)?) {
+        self.transport = transport
         self.bitbucketCredentials = bitbucketCredentials
         self.gh = gh
     }
 
-    /// The Keychain token and the installed `gh`; the Mac only, as only the Mac shows lens cards.
-    public static var system: LiveSources? {
+    /// The Mac adds the Keychain token and the installed `gh`; the iPhone has only config tokens.
+    public static var system: LiveSources {
+        let transport = URLSessionTransport(session: URLSession(configuration: .ephemeral))
         #if os(macOS)
-        LiveSources(bitbucketTransport: URLSessionTransport(session: URLSession(configuration: .ephemeral)), bitbucketCredentials: KeychainBitbucketCredentialStore(), gh: ProcessGHRunner())
+        return LiveSources(transport: transport, bitbucketCredentials: KeychainBitbucketCredentialStore(), gh: ProcessGHRunner())
         #else
-        nil
+        return LiveSources(transport: transport, bitbucketCredentials: nil, gh: nil)
         #endif
     }
 }

@@ -26,13 +26,43 @@ public enum GHCommand {
     }
 }
 
-/// Reads pull requests through `gh api`, GET only.
+/// Reads GitHub's REST API with a read-only token over HTTPS; GET only, same paths as the `gh` route.
+struct GitHubREST: Sendable {
+    static let base = URL(string: "https://api.github.com/")!
+    let transport: any HTTPTransport
+    let token: String
+
+    func get(_ path: String) async throws -> Data {
+        _ = try GHCommand.get(path)
+        guard let url = URL(string: path, relativeTo: Self.base) else { throw LiveStateError.failed("Bad GitHub path") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("Letterbox", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await transport.send(request)
+        switch response.statusCode {
+        case 200..<300: return data
+        case 401: throw LiveStateError.unavailable("GitHub turned the token down. Check github.token in config.toml")
+        default: throw LiveStateError.failed("GitHub answered \(response.statusCode)")
+        }
+    }
+}
+
+/// Reads pull requests through the REST API with a config token or through `gh api`, GET only either way.
 public actor GitHubClient {
-    let runner: any GHRunner
+    private let read: @Sendable (String) async throws -> Data
     private var login: String?
 
     public init(runner: any GHRunner) {
-        self.runner = runner
+        read = { path in try await runner.run(try GHCommand.get(path)) }
+    }
+
+    public init(transport: any HTTPTransport, token: String) {
+        let rest = GitHubREST(transport: transport, token: token)
+        read = { path in try await rest.get(path) }
     }
 
     public func pullRequest(_ target: LiveTarget, now: Date) async throws -> LivePullRequest {
@@ -40,8 +70,9 @@ public actor GitHubClient {
         let base = "repos/\(target.repo)/pulls/\(target.number)"
         let pr: PR = try await get(base)
         let reviews: [Review] = try await get(base + "/reviews?per_page=100")
-        let status: CombinedStatus = try await get("repos/\(target.repo)/commits/\(pr.head.sha)/status")
-        let checks: CheckRuns = try await get("repos/\(target.repo)/commits/\(pr.head.sha)/check-runs?per_page=100")
+        // A token without status or checks access still shows the rest.
+        let status: CombinedStatus = (try? await get("repos/\(target.repo)/commits/\(pr.head.sha)/status")) ?? CombinedStatus(totalCount: 0, statuses: [])
+        let checks: CheckRuns = (try? await get("repos/\(target.repo)/commits/\(pr.head.sha)/check-runs?per_page=100")) ?? CheckRuns(checkRuns: [])
         return Self.live(pr, reviews: reviews, status: status, checks: checks, me: me, now: now)
     }
 
@@ -53,7 +84,7 @@ public actor GitHubClient {
     }
 
     private func get<T: Decodable>(_ path: String) async throws -> T {
-        let data = try await runner.run(try GHCommand.get(path))
+        let data = try await read(path)
         do {
             let decoder = JSONDecoder()
             decoder.keyDecodingStrategy = .convertFromSnakeCase

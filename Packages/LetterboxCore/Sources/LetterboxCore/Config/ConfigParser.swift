@@ -86,10 +86,29 @@ public enum ConfigParser {
         if let ai = try root.table("ai") {
             config.ai = try self.ai(from: ai)
         }
+        if let bitbucket = try root.table("bitbucket") {
+            config.bitbucket.username = try nonEmpty(bitbucket, "username")
+            config.bitbucket.token = try nonEmpty(bitbucket, "token").map(APIToken.init)
+            if config.bitbucket.username != nil, config.bitbucket.token == nil {
+                throw bitbucket.error("username", "bitbucket.username needs bitbucket.token too, a read-only Bitbucket API token")
+            }
+            if config.bitbucket.token != nil, config.bitbucket.username == nil {
+                throw bitbucket.error("token", "bitbucket.token needs bitbucket.username too, the Bitbucket username the token belongs to")
+            }
+        }
+        if let github = try root.table("github") {
+            config.github.token = try nonEmpty(github, "token").map(APIToken.init)
+        }
         if let sidebar = try root.table("sidebar") {
             config.sidebar = try self.sidebar(from: sidebar, accountIDs: Set(config.accounts.map(\.id)))
         }
         return config
+    }
+
+    /// A string with spaces trimmed; empty counts as unset.
+    private static func nonEmpty(_ table: TableReader, _ key: String) throws(ConfigError) -> String? {
+        guard let value = try table.string(key)?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
     }
 
     private static func sidebar(from table: TableReader, accountIDs: Set<String>) throws(ConfigError) -> AppConfig.Sidebar {

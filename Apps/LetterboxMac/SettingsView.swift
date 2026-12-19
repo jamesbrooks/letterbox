@@ -63,7 +63,7 @@ struct SettingsView: View {
                 }
             }
             if let store = model?.mail.services?.bitbucketCredentials {
-                Section("Bitbucket") {
+                Section {
                     Text(bitbucketSaved.map { "Live pull request state uses the read-only token saved for \($0)." } ?? "Add a read-only Bitbucket API token to show live pull request state.")
                         .foregroundStyle(.secondary)
                     TextField("Username", text: $bitbucketUser)
@@ -77,6 +77,11 @@ struct SettingsView: View {
                     if let bitbucketProblem {
                         Text(bitbucketProblem).foregroundStyle(.red)
                     }
+                } header: {
+                    Text("Bitbucket")
+                } footer: {
+                    Text("A username and token under [bitbucket] in config.toml take precedence over this one.")
+                        .foregroundStyle(.secondary)
                 }
             }
             Section {
