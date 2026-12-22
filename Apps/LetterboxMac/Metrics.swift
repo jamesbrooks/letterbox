@@ -11,8 +11,13 @@ enum Metrics {
     static let trafficLightsWidth: CGFloat = 78
     static let flag = Color(red: 0xf5 / 255, green: 0xa6 / 255, blue: 0x23 / 255)
 
-    static func paneLayout(width: CGFloat, wantsSidebar: Bool) -> PaneLayout {
-        PaneLayout(width: width, wantsSidebar: wantsSidebar, sidebar: sidebarWidth, list: listWidth, minList: minListWidth, minReader: minReaderWidth)
+    static let cardRadius: CGFloat = 12
+    static let floatingInset: CGFloat = 9
+
+    static func gutters(floating: Bool) -> PaneLayout.Gutters { floating ? .floating : .plain }
+
+    static func paneLayout(width: CGFloat, wantsSidebar: Bool, floating: Bool) -> PaneLayout {
+        PaneLayout(width: width, wantsSidebar: wantsSidebar, sidebar: sidebarWidth, list: listWidth, minList: minListWidth, minReader: minReaderWidth, gutters: gutters(floating: floating))
     }
 }
 

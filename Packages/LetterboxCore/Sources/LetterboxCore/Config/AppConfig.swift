@@ -24,6 +24,7 @@ public struct AppConfig: Equatable, Sendable {
     public var list = MessageList()
     public var shortcuts = Shortcuts()
     public var sidebar = Sidebar()
+    public var window = Window()
 
     public init() {}
 
@@ -80,6 +81,11 @@ public struct AppConfig: Equatable, Sendable {
 
     public struct MessageList: Equatable, Sendable {
         public var senderCircles = false
+    }
+
+    public struct Window: Equatable, Sendable {
+        /// The Mac's list and reader as rounded cards on a sidebar-coloured surface.
+        public var floatingPanes = false
     }
 
     /// The sidebar's top group: the unified mailboxes and `[[sidebar.folders]]`, in the order `[sidebar] favourites` gives.

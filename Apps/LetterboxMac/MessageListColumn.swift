@@ -6,6 +6,8 @@ struct MessageListColumn: View {
     let model: AppModel?
     let sidebarCollapsed: Bool
     let toggleSidebar: () -> Void
+    /// How far the list's left edge already sits from the traffic lights.
+    var lightsInset: CGFloat = 0
 
     private var mail: MailStore? { model?.mail }
 
@@ -13,7 +15,7 @@ struct MessageListColumn: View {
         VStack(spacing: 0) {
             PaneHeader(background: theme.color(.list), leading: 16, trailing: 12) {
                 if sidebarCollapsed {
-                    Color.clear.frame(width: Metrics.trafficLightsWidth - 10)
+                    Color.clear.frame(width: Metrics.trafficLightsWidth - 10 - lightsInset)
                     IconButton(systemImage: "sidebar.left", label: "Show Sidebar (⌃⌘S)", action: toggleSidebar)
                         .foregroundStyle(theme.color(.secondaryText))
                         .padding(.trailing, 10)

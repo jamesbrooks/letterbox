@@ -97,6 +97,9 @@ load_remote_images = true
 [list]
 sender_circles = false        # initials on a coloured circle in the list; [macos.list] or [ios.list] for one platform
 
+[window]
+floating_panes = false        # Mac: list and reader as rounded cards on the sidebar colour
+
 [shortcuts]
 archive = "ctrl+cmd+a"
 

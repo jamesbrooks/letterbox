@@ -57,6 +57,9 @@ load_remote_images = true   # false blocks remote images until allowed per messa
 [list]
 sender_circles = false      # coloured circles with each sender's initials; [macos.list] or [ios.list] sets one platform
 
+[window]
+floating_panes = false      # Mac: list and reader as rounded cards
+
 [shortcuts]
 archive = "ctrl+cmd+a"
 

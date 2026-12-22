@@ -124,6 +124,12 @@ struct ConfigParserTests {
         #expect(try ConfigParser.parse(text, platform: .ios).reader.loadRemoteImages == false)
     }
 
+    @Test func floatingPanesAreOffUnlessAsked() throws {
+        #expect(try ConfigParser.parse("", platform: .macos).window.floatingPanes == false)
+        #expect(try ConfigParser.parse(Self.example, platform: .macos).window.floatingPanes == false)
+        #expect(try ConfigParser.parse("[window]\nfloating_panes = true", platform: .macos).window.floatingPanes)
+    }
+
     @Test func syntaxErrorReportsFileAndLine() {
         let text = """
         theme = "baseline"

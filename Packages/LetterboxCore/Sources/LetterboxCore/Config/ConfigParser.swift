@@ -74,6 +74,9 @@ public enum ConfigParser {
         if let list = try root.table("list") {
             config.list.senderCircles = try list.bool("sender_circles") ?? config.list.senderCircles
         }
+        if let window = try root.table("window") {
+            config.window.floatingPanes = try window.bool("floating_panes") ?? config.window.floatingPanes
+        }
         if let shortcuts = try root.table("shortcuts") {
             config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
         }
