@@ -371,11 +371,16 @@ private struct Avatar: View {
     var size: CGFloat = 38
 
     var body: some View {
-        Text(SenderCircle.initials(name))
+        Text(initials)
             .font(.system(size: size * 0.34, weight: .semibold))
             .frame(width: size, height: size)
             .background(theme.color(.avatar), in: Circle())
             .accessibilityHidden(true)
+    }
+
+    private var initials: String {
+        let words = name.filter { $0.isLetter || $0 == " " }.split(separator: " ").prefix(2)
+        return words.compactMap(\.first).map(String.init).joined().uppercased()
     }
 }
 

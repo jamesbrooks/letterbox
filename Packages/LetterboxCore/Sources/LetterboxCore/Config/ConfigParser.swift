@@ -71,12 +71,6 @@ public enum ConfigParser {
             config.reader.newestFirst = try reader.bool("newest_first") ?? config.reader.newestFirst
             config.reader.loadRemoteImages = try reader.bool("load_remote_images") ?? config.reader.loadRemoteImages
         }
-        if let list = try root.table("list") {
-            config.list.senderCircles = try list.bool("sender_circles") ?? config.list.senderCircles
-        }
-        if let window = try root.table("window") {
-            config.window.floatingPanes = try window.bool("floating_panes") ?? config.window.floatingPanes
-        }
         if let codes = try root.table("codes") {
             config.codes.fillPanel = try codes.bool("fill_panel") ?? config.codes.fillPanel
         }

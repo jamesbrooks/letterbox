@@ -94,12 +94,6 @@ undo_send_seconds = 5
 newest_first = false          # list a conversation's oldest message first, like Mail
 load_remote_images = true
 
-[list]
-sender_circles = false        # initials on a coloured circle in the list; [macos.list] or [ios.list] for one platform
-
-[window]
-floating_panes = false        # Mac: list and reader as rounded cards on the sidebar colour
-
 [codes]
 fill_panel = true             # Mac: a pill offers to type a new sign-in code into the app in front
 

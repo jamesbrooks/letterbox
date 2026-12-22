@@ -6,8 +6,6 @@ struct MessageListColumn: View {
     let model: AppModel?
     let sidebarCollapsed: Bool
     let toggleSidebar: () -> Void
-    /// How far the list's left edge already sits from the traffic lights.
-    var lightsInset: CGFloat = 0
 
     private var mail: MailStore? { model?.mail }
 
@@ -15,7 +13,7 @@ struct MessageListColumn: View {
         VStack(spacing: 0) {
             PaneHeader(background: theme.color(.list), leading: 16, trailing: 12) {
                 if sidebarCollapsed {
-                    Color.clear.frame(width: Metrics.trafficLightsWidth - 10 - lightsInset)
+                    Color.clear.frame(width: Metrics.trafficLightsWidth - 10)
                     IconButton(systemImage: "sidebar.left", label: "Show Sidebar (⌃⌘S)", action: toggleSidebar)
                         .foregroundStyle(theme.color(.secondaryText))
                         .padding(.trailing, 10)
@@ -91,7 +89,7 @@ struct MessageListColumn: View {
                 EmptyState(title: "Not Connected to Google", detail: "Letterbox needs a Google OAuth client ID. Follow SETUP.md, put the ID in Config/Local.xcconfig and rebuild.")
             } else if !mail.sections.isEmpty {
                 if let model {
-                    MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, circles: model.config.list.senderCircles, focusRequest: model.listFocusRequest, mail: mail, model: model)
+                    MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, focusRequest: model.listFocusRequest, mail: mail, model: model)
                         .id(mail.selection)
                 }
             } else if mail.isSearching {

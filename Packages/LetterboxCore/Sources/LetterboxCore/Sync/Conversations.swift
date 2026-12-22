@@ -30,8 +30,6 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var isUnread: Bool
     public var isFlagged = false
     public var sender: String
-    /// Who the row names: the first recipient in Sent and Drafts, otherwise the sender.
-    public var person = EmailAddress(name: nil, address: "")
     /// The oldest unread message, captured before opening marks the thread read.
     public var firstUnreadMessageID: String?
     /// The thread's newest message with a code or sign-in link.
@@ -41,7 +39,6 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var date: Date { message.date }
     public var subject: String { message.subject.isEmpty ? "(No Subject)" : message.subject }
     public var snippet: String { message.snippet }
-    public var circle: SenderCircle { SenderCircle(name: person.displayName, address: person.address) }
 
     /// One row per thread that has `labelID`, showing its newest message with that label.
     public static func build(from messages: [CachedMessage], labelID: String, accountIDs: Set<String>? = nil) -> [Conversation] {
@@ -68,7 +65,6 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 isUnread: messages.contains { $0.isUnread },
                 isFlagged: messages.contains { $0.has("STARRED") },
                 sender: sender,
-                person: showRecipients ? newest.to.first ?? .init(name: nil, address: "") : .init(name: newest.fromName, address: newest.fromAddress),
                 firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
                 signInMessage: messages.filter { $0.signIn != nil }.max { $0.date < $1.date }
             )

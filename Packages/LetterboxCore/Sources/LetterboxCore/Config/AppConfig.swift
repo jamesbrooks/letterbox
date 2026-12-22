@@ -21,10 +21,8 @@ public struct AppConfig: Equatable, Sendable {
     public var smtp: [String: SMTPServer] = [:]
     public var compose = Compose()
     public var reader = Reader()
-    public var list = MessageList()
     public var shortcuts = Shortcuts()
     public var sidebar = Sidebar()
-    public var window = Window()
     public var codes = Codes()
 
     public init() {}
@@ -78,15 +76,6 @@ public struct AppConfig: Equatable, Sendable {
     public struct Reader: Equatable, Sendable {
         public var newestFirst = false
         public var loadRemoteImages = true
-    }
-
-    public struct MessageList: Equatable, Sendable {
-        public var senderCircles = false
-    }
-
-    public struct Window: Equatable, Sendable {
-        /// The Mac's list and reader as rounded cards on a sidebar-coloured surface.
-        public var floatingPanes = false
     }
 
     public struct Codes: Equatable, Sendable {
