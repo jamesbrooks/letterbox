@@ -169,7 +169,8 @@ extension MailCache {
         guard let shown = (candidates.isEmpty ? visible : candidates).max(by: { $0.date == $1.date ? $0.messageID < $1.messageID : $0.date < $1.date }) else { return nil }
         let counted = visible.filter { !$0.has("DRAFT") }
         let sender: String
-        if shown.has("SENT") && !shown.has("INBOX") {
+        let listsRecipients = shown.has("SENT") && !shown.has("INBOX")
+        if listsRecipients {
             let names = shown.to.map { $0.name.map(Conversation.shortName) ?? $0.address }
             sender = names.isEmpty ? "No Recipients" : "To: " + names.joined(separator: ", ")
         } else {
@@ -183,6 +184,7 @@ extension MailCache {
             isUnread: visible.contains { $0.isUnread },
             isFlagged: visible.contains { $0.has("STARRED") },
             sender: sender,
+            person: listsRecipients ? shown.to.first ?? .init(name: nil, address: "") : .init(name: shown.fromName, address: shown.fromAddress),
             firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID
         )
     }

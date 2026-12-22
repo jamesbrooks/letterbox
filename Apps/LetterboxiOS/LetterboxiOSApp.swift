@@ -195,6 +195,7 @@ final class AppModel {
     let mail: MailStore
     let reader: ReaderStore
     private(set) var theme = Theme.baseline
+    private(set) var senderCircles = false
     /// The last action, offered for undo at the bottom of the screen for a few seconds.
     var toast: ActionToast?
     /// The message being written, shown as a sheet.
@@ -290,6 +291,7 @@ final class AppModel {
             configureRelay()
         }
         reader.newestFirst = config.reader.newestFirst
+        if senderCircles != config.list.senderCircles { senderCircles = config.list.senderCircles }
         reader.palette = theme.readerPalette
         if self.theme != theme { self.theme = theme }
     }

@@ -21,6 +21,7 @@ public struct AppConfig: Equatable, Sendable {
     public var smtp: [String: SMTPServer] = [:]
     public var compose = Compose()
     public var reader = Reader()
+    public var list = MessageList()
     public var shortcuts = Shortcuts()
     public var sidebar = Sidebar()
 
@@ -75,6 +76,10 @@ public struct AppConfig: Equatable, Sendable {
     public struct Reader: Equatable, Sendable {
         public var newestFirst = false
         public var loadRemoteImages = true
+    }
+
+    public struct MessageList: Equatable, Sendable {
+        public var senderCircles = false
     }
 
     /// The sidebar's top group: the unified mailboxes and `[[sidebar.folders]]`, in the order `[sidebar] favourites` gives.

@@ -9,6 +9,7 @@ struct MessageTable: NSViewRepresentable {
     let selection: ListSelection
     /// Search words to highlight in rows.
     let highlights: [String]
+    let circles: Bool
     let focusRequest: ListFocusRequest
     let mail: MailStore
     let model: AppModel
@@ -95,6 +96,7 @@ struct MessageTable: NSViewRepresentable {
         var pinned: HeaderCellView?
         private var scrollObserver: NSObjectProtocol?
         private var highlights: [String] = []
+        private var circles = false
         private var focusToken: Int
 
         func observeScrolling(_ scroll: NSScrollView) {
@@ -192,7 +194,9 @@ struct MessageTable: NSViewRepresentable {
             table.enclosingScrollView?.backgroundColor = table.backgroundColor
             let highlightsChanged = highlights != parent.highlights
             highlights = parent.highlights
-            if force || themeChanged || highlightsChanged || newItems != items {
+            let circlesChanged = circles != parent.circles
+            circles = parent.circles
+            if force || themeChanged || highlightsChanged || circlesChanged || newItems != items {
                 items = newItems
                 let focusChanged = selection.focus != parent.selection.focus
                 selection = parent.selection
@@ -247,7 +251,7 @@ struct MessageTable: NSViewRepresentable {
             for index in visible.lowerBound ..< visible.upperBound {
                 guard case .row(let row) = items[index],
                       let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MessageCellView else { continue }
-                cell.configure(row, isSelected: selection.contains(row.id), highlights: highlights, theme: parent.theme)
+                cell.configure(row, isSelected: selection.contains(row.id), highlights: highlights, circles: circles, theme: parent.theme)
             }
         }
 
@@ -286,7 +290,7 @@ struct MessageTable: NSViewRepresentable {
                 return cell
             case .row(let item):
                 let cell = tableView.makeView(withIdentifier: MessageCellView.identifier, owner: nil) as? MessageCellView ?? MessageCellView()
-                cell.configure(item, isSelected: selection.contains(item.id), highlights: highlights, theme: parent.theme)
+                cell.configure(item, isSelected: selection.contains(item.id), highlights: highlights, circles: circles, theme: parent.theme)
                 if row == items.count - 1 { parent.mail.reachedEndOfList() }
                 return cell
             case .loadingMore:
@@ -464,13 +468,14 @@ final class MessageCellView: NSTableCellView {
     private let dot = NSView()
     private let flag = NSImageView(image: NSImage(systemSymbolName: "flag.fill", accessibilityDescription: "Flagged") ?? NSImage())
     private let divider = NSView()
+    private let circle = SenderCircleView()
     private var fill = NSColor.clear
 
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
         wantsLayer = true
-        for view in [sender, time, subject, count, snippet, dot, divider, flag] { addSubview(view) }
+        for view in [sender, time, subject, count, snippet, dot, divider, flag, circle] { addSubview(view) }
         flag.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
         flag.contentTintColor = NSColor(srgbRed: 0xf5 / 255, green: 0xa6 / 255, blue: 0x23 / 255, alpha: 1)
         time.alignment = .right
@@ -486,7 +491,7 @@ final class MessageCellView: NSTableCellView {
     override var isOpaque: Bool { true }
     override var isFlipped: Bool { true }
 
-    func configure(_ row: ListRow, isSelected: Bool, highlights: [String], theme: Theme) {
+    func configure(_ row: ListRow, isSelected: Bool, highlights: [String], circles: Bool, theme: Theme) {
         let conversation = row.conversation
         fill = isSelected ? theme[.rowSelection].nsColor : theme[.list].nsColor
         let primary = isSelected ? theme[.rowSelectionText].nsColor : theme[.text].nsColor
@@ -509,6 +514,8 @@ final class MessageCellView: NSTableCellView {
         }
         dot.isHidden = !conversation.isUnread || isSelected
         flag.isHidden = !conversation.isFlagged
+        circle.isHidden = !circles
+        if circles { circle.configure(conversation.circle, fill: fill) }
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
         setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
@@ -531,7 +538,7 @@ final class MessageCellView: NSTableCellView {
     override func layout() {
         super.layout()
         let width = bounds.width
-        let left: CGFloat = 30
+        let left: CGFloat = circle.isHidden ? 30 : 30 + SenderCircleView.size + 10
         let right: CGFloat = 16
         let content = width - left - right
         let timeWidth = ceil(time.intrinsicContentSize.width)
@@ -544,6 +551,43 @@ final class MessageCellView: NSTableCellView {
         dot.frame = NSRect(x: 12, y: 13, width: 9, height: 9)
         flag.frame = NSRect(x: 11, y: 29, width: 11, height: 12)
         divider.frame = NSRect(x: 0, y: bounds.height - 1, width: width, height: 1)
+        circle.frame = NSRect(x: 30, y: 11, width: SenderCircleView.size, height: SenderCircleView.size)
+    }
+}
+
+/// The sender's initials on their colour, drawn rather than built from subviews to keep rows light.
+final class SenderCircleView: NSView {
+    static let size: CGFloat = 34
+    private var model = SenderCircle(name: "", address: "")
+    private var fill = NSColor.clear
+    private static let font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isOpaque: Bool { true }
+    override var isFlipped: Bool { true }
+
+    func configure(_ model: SenderCircle, fill: NSColor) {
+        guard model != self.model || fill != self.fill else { return }
+        self.model = model
+        self.fill = fill
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        fill.setFill()
+        bounds.fill()
+        model.colour.nsColor.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+        let text = NSAttributedString(string: model.initials, attributes: [.font: Self.font, .foregroundColor: NSColor.white])
+        let size = text.size()
+        text.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2))
     }
 }
 

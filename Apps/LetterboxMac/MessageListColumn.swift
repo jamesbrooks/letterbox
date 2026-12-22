@@ -89,7 +89,7 @@ struct MessageListColumn: View {
                 EmptyState(title: "Not Connected to Google", detail: "Letterbox needs a Google OAuth client ID. Follow SETUP.md, put the ID in Config/Local.xcconfig and rebuild.")
             } else if !mail.sections.isEmpty {
                 if let model {
-                    MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, focusRequest: model.listFocusRequest, mail: mail, model: model)
+                    MessageTable(sections: mail.sections, selection: mail.listSelection, highlights: mail.highlightTerms, circles: model.config.list.senderCircles, focusRequest: model.listFocusRequest, mail: mail, model: model)
                         .id(mail.selection)
                 }
             } else if mail.isSearching {

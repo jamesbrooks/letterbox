@@ -21,7 +21,7 @@ struct MessageListView: View {
                 Section {
                     ForEach(section.rows, id: \.viewID) { row in
                         NavigationLink(value: Route.conversation(row.conversation)) {
-                            MessageRow(row: row, highlights: highlights)
+                            MessageRow(row: row, highlights: highlights, circles: model.senderCircles)
                         }
                         .tag(row.id)
                         .accessibilityIdentifier("row-\(row.id)")
@@ -253,6 +253,7 @@ private struct MessageRow: View {
     @Environment(\.theme) private var theme
     let row: ListRow
     let highlights: [String]
+    let circles: Bool
 
     private var conversation: Conversation { row.conversation }
 
@@ -271,6 +272,16 @@ private struct MessageRow: View {
                 .fill(conversation.isUnread ? theme.color(.accent) : .clear)
                 .frame(width: 10, height: 10)
                 .padding(.top, 6)
+            if circles {
+                let circle = conversation.circle
+                Text(circle.initials)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 40)
+                    .background(Color(circle.colour), in: Circle())
+                    .padding(.trailing, 4)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(marked(conversation.sender))
