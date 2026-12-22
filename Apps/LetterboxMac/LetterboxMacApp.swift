@@ -29,6 +29,7 @@ struct LetterboxMacApp: App {
                     model.reader.palette = configStore.theme.readerPalette
                     model.reader.newestFirst = configStore.config.reader.newestFirst
                     model.theme = configStore.theme
+                    model.fillPanel?.theme = configStore.theme
                     model.shortcuts = configStore.config.shortcuts
                     self.model = model
                 }
@@ -36,11 +37,13 @@ struct LetterboxMacApp: App {
                     model?.mail.apply(config)
                     model?.shortcuts = config.shortcuts
                     model?.config = config
+                    model?.fillOffer.isEnabled = config.codes.fillPanel
                     model?.reader.newestFirst = config.reader.newestFirst
                 }
                 .onChange(of: configStore.theme) { _, theme in
                     model?.reader.palette = theme.readerPalette
                     model?.theme = theme
+                    model?.fillPanel?.theme = theme
                 }
         }
         .windowStyle(.hiddenTitleBar)
@@ -73,6 +76,8 @@ final class AppModel {
     @ObservationIgnored let composeWindows = ComposeWindows()
     let find = ReaderFind()
     let copies = SignInCopies()
+    let fillOffer = FillOffer()
+    @ObservationIgnored private(set) var fillPanel: FillPanelController?
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
     /// The window is too narrow for the sidebar, so it's hidden though the person hasn't hidden it.
@@ -98,6 +103,17 @@ final class AppModel {
             Log.ui.info("Starting in demo mode")
             let model = AppModel(services: try? DemoMail.services(accounts: config.accounts))
             model.start(config: config)
+            if CommandLine.arguments.contains("--demo-code"), let simulate = model.mail.services?.simulateNewMail {
+                Task {
+                    var filling = false
+                    while !filling || model.mail.accounts.contains(where: { $0.status != .ready }) {
+                        filling = filling || model.mail.accounts.contains { $0.status != .ready }
+                        try? await Task.sleep(for: .seconds(0.5))
+                    }
+                    simulate()
+                    model.mail.syncAll()
+                }
+            }
             return model
         }
         #endif
@@ -111,6 +127,9 @@ final class AppModel {
         self.config = config
         composeWindows.model = self
         mail.notifier = { Notifier.shared.post($0) }
+        fillOffer.isEnabled = config.codes.fillPanel
+        fillPanel = FillPanelController(mail: mail, offer: fillOffer, copies: copies)
+        Notifier.shared.onCopy = { [weak self] in self?.fillOffer.copiedElsewhere($0) }
         Notifier.shared.setOpener { [weak self] id in self?.mail.open(conversationID: id) }
         mail.searchAllMailboxes = UserDefaults.standard.object(forKey: UIStateKey.searchAllMailboxes) as? Bool ?? true
         mail.apply(config)
@@ -125,7 +144,10 @@ final class AppModel {
             MainActor.assumeIsolated { self?.mail.systemDidWake() }
         })
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.mail.syncAll() }
+            MainActor.assumeIsolated {
+                self?.fillOffer.letterboxActivated()
+                self?.mail.syncAll()
+            }
         })
         observers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.mail.dayChanged() }

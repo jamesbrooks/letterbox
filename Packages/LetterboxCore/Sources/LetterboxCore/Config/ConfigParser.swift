@@ -77,6 +77,9 @@ public enum ConfigParser {
         if let window = try root.table("window") {
             config.window.floatingPanes = try window.bool("floating_panes") ?? config.window.floatingPanes
         }
+        if let codes = try root.table("codes") {
+            config.codes.fillPanel = try codes.bool("fill_panel") ?? config.codes.fillPanel
+        }
         if let shortcuts = try root.table("shortcuts") {
             config.shortcuts = Shortcuts(raw: shortcuts.table) { key, problem in shortcuts.error(key, problem) }
         }

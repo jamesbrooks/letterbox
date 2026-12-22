@@ -46,7 +46,8 @@ public enum DemoMail {
         private let server: FakeGmailServer
         private let accounts: [AppConfig.Account]
         private var count = 0
-        private let senders = [("Sam Lee <sam@example.net>", "Coffee tomorrow?", "Free at 10 if you are. The usual place?"),
+        private let senders = [("Fernhill Hosting <no-reply@fernhill.example>", "Your sign-in code", "615 204 is your code to sign in to Fernhill Hosting. It expires in 10 minutes."),
+                               ("Sam Lee <sam@example.net>", "Coffee tomorrow?", "Free at 10 if you are. The usual place?"),
                                ("Priya Shah <priya@studio.example>", "Review requested: export fix", "Could you take a look before lunch? Two small changes."),
                                ("Alex Morgan <alex@example.org>", "Photos from the weekend", "Uploaded the lot. The one of the dog is the best."),
                                ("CI <ci@builds.example>", "Build failed on main", "Two tests failed in the export module.")]

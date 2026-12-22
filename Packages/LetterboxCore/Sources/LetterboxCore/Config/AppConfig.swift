@@ -25,6 +25,7 @@ public struct AppConfig: Equatable, Sendable {
     public var shortcuts = Shortcuts()
     public var sidebar = Sidebar()
     public var window = Window()
+    public var codes = Codes()
 
     public init() {}
 
@@ -86,6 +87,11 @@ public struct AppConfig: Equatable, Sendable {
     public struct Window: Equatable, Sendable {
         /// The Mac's list and reader as rounded cards on a sidebar-coloured surface.
         public var floatingPanes = false
+    }
+
+    public struct Codes: Equatable, Sendable {
+        /// The Mac's floating pill that types a new code into the app in front.
+        public var fillPanel = true
     }
 
     /// The sidebar's top group: the unified mailboxes and `[[sidebar.folders]]`, in the order `[sidebar] favourites` gives.

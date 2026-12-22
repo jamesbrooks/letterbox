@@ -100,6 +100,9 @@ sender_circles = false        # initials on a coloured circle in the list; [maco
 [window]
 floating_panes = false        # Mac: list and reader as rounded cards on the sidebar colour
 
+[codes]
+fill_panel = true             # Mac: a pill offers to type a new sign-in code into the app in front
+
 [shortcuts]
 archive = "ctrl+cmd+a"
 
@@ -123,6 +126,8 @@ Add one `[[accounts]]` block per Gmail account, and one `[[accounts.identities]]
 The sidebar lists Inbox, Sent, Drafts and Flagged by default. `[[sidebar.folders]]` adds a folder that shows one or more labels together, from any account, and `favourites` sets the order of that top group.
 
 Shortcuts use the names `archive`, `delete`, `flag`, `toggle_read`, `get_new_mail`, `new_message`, `reply`, `reply_all`, `forward`, `search`, `find`, `toggle_sidebar` and `filter_unread`. A value is a key with modifiers joined by `+`, such as `shift+cmd+l`. The modifiers are `cmd`, `shift`, `opt` and `ctrl`.
+
+The first time you click Fill on the sign-in code pill, macOS asks to give Letterbox Accessibility access, which it needs to type the code; until then Fill copies the code instead.
 
 A theme is a flat list of colours. To make your own, copy one of the files in `themes/`, change the colours, and set `theme` to the new file's name.
 

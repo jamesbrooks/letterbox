@@ -17,6 +17,7 @@ extension AppModel {
     func copySignIn(_ signIn: SignIn, of message: CachedMessage) {
         Pasteboard.copySecret(signIn.copyText)
         copies.didCopy(message)
+        fillOffer.copiedElsewhere(signIn.copyText)
     }
 }
 

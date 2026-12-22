@@ -60,6 +60,9 @@ sender_circles = false      # coloured circles with each sender's initials; [mac
 [window]
 floating_panes = false      # Mac: list and reader as rounded cards
 
+[codes]
+fill_panel = true           # Mac: a pill that types a new sign-in code into the app in front
+
 [shortcuts]
 archive = "ctrl+cmd+a"
 

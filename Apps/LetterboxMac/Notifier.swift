@@ -10,6 +10,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     private var opener: (@MainActor (String?) -> Void)?
     private var pendingOpen: String??
     private var authorization: Task<Bool, Never>?
+    /// Told about a Copy Code from a notification, so the Fill panel can go.
+    @MainActor var onCopy: ((String) -> Void)?
 
     static let codeCategory = "signInCode"
     static let linkCategory = "signInLink"
@@ -92,7 +94,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         if response.actionIdentifier == Self.copyAction, let value = response.notification.request.content.userInfo["copy"] as? String {
-            await MainActor.run { Pasteboard.copySecret(value) }
+            await MainActor.run {
+                Pasteboard.copySecret(value)
+                onCopy?(value)
+            }
             return
         }
         let conversation = response.notification.request.content.userInfo["conversation"] as? String

@@ -130,6 +130,12 @@ struct ConfigParserTests {
         #expect(try ConfigParser.parse("[window]\nfloating_panes = true", platform: .macos).window.floatingPanes)
     }
 
+    @Test func fillPanelIsOnUnlessTurnedOff() throws {
+        #expect(try ConfigParser.parse("", platform: .macos).codes.fillPanel)
+        #expect(try ConfigParser.parse(Self.example, platform: .macos).codes.fillPanel)
+        #expect(try ConfigParser.parse("[codes]\nfill_panel = false", platform: .macos).codes.fillPanel == false)
+    }
+
     @Test func syntaxErrorReportsFileAndLine() {
         let text = """
         theme = "baseline"
