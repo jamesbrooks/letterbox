@@ -84,6 +84,7 @@ public enum DemoMail {
         let mine = "James Brooks <\(me)>"
 
         if index == 0 {
+            add("otp", labels: ["INBOX", "UNREAD"], from: "Fernhill Hosting <no-reply@fernhill.example>", subject: "Your sign-in code", minutesAgo: 4, html: "<p>Hi,</p><p>482 913 is your code to sign in to Fernhill Hosting:</p><p style=\"font-size:32px;font-weight:600;letter-spacing:6px\">482 913</p><p>It expires in 10 minutes. If you didn't ask for it, you can ignore this email.</p>")
             add("vet1", thread: "vet", from: "Northside Vet <reception@northsidevet.example>", subject: "Surgery reminder for Pippin", minutesAgo: day + 200, text: "Pippin's eye procedure is on Friday, with admission at 8:20am. No food after 8pm the night before, and bring his eye drops.")
             add("vet2", thread: "vet", labels: ["SENT"], from: mine, to: "Northside Vet <reception@northsidevet.example>", subject: "Re: Surgery reminder for Pippin", minutesAgo: day + 90, text: "He'll be there. Is there anything we should do differently with his anaesthetic this time?")
             add("vet3", thread: "vet", labels: ["INBOX", "UNREAD"], from: "Northside Vet <reception@northsidevet.example>", subject: "Re: Surgery reminder for Pippin", minutesAgo: 25, text: "We'll keep him on an ECG through the procedure and call you as soon as he's awake.")

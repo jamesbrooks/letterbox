@@ -32,6 +32,8 @@ public struct LoadedBody: Sendable, Equatable {
     public var rendered: RenderedBody
     public var attachments: [AttachmentInfo]
     public var remoteAllowed: Bool
+    /// The code or sign-in link on the row once the body has been looked at.
+    public var signIn: SignIn?
 }
 
 /// Fetches, caches and renders bodies; every call runs off the main actor.
@@ -64,7 +66,29 @@ public struct BodyLoader: Sendable {
         let body = try await cachedOrFetched(message)
         let allowed = try loadsRemoteImages() || cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))
         let rendered = BodyRenderer.render(html: body.html, text: body.text, inlineImages: body.inlineImages, allowRemote: allowed, palette: palette)
-        return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed)
+        let signIn = try findSignIn(message, in: body)
+        return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed, signIn: signIn)
+    }
+
+    /// Fetches the body of new mail that looks like it carries a code, so the code reaches the row and the notification.
+    @concurrent public func detectSignIn(in message: CachedMessage) async throws -> CachedMessage? {
+        guard Self.isWorthReading(message) else { return nil }
+        let body = try await cachedOrFetched(message)
+        guard try findSignIn(message, in: body) != nil else { return nil }
+        return try cache.message(message.messageID, accountID: message.accountID)
+    }
+
+    static func isWorthReading(_ message: CachedMessage) -> Bool {
+        message.signIn == nil && !message.has("SENT") && !message.has("DRAFT") && CodeDetector.isLikely(subject: message.subject)
+    }
+
+    /// The row's code or link, looking in the body of likely mail that has none yet and saving what it finds.
+    private func findSignIn(_ message: CachedMessage, in body: CachedBody) throws -> SignIn? {
+        guard Self.isWorthReading(message) else { return message.signIn }
+        let code = CodeDetector.code(in: CodeDetector.text(html: body.html, text: body.text))
+        let link = code == nil ? CodeDetector.signInLink(html: body.html, text: body.text) : nil
+        guard code != nil || link != nil else { return nil }
+        return try cache.setSignIn(code: code, link: link, messageID: message.messageID, accountID: message.accountID)?.signIn
     }
 
     @concurrent public func allowImages(_ allowance: ImageAllowance, for message: CachedMessage) async throws {

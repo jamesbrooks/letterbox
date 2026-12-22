@@ -28,6 +28,11 @@ extension AppModel {
         register(step, name: "Delete") { $0.reader.reload() }
     }
 
+    /// Archives the conversation a message belongs to, undoable like any archive.
+    func archive(_ message: CachedMessage) {
+        register(Task { await self.mail.perform(.archive, on: ["\(message.accountID)/\(message.threadID)"]) }, name: "Archive")
+    }
+
     func move(to label: GmailLabel, accountID: String) {
         run("Move") { await self.mail.move(to: label, accountID: accountID) }
     }

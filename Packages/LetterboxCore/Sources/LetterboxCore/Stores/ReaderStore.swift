@@ -162,6 +162,11 @@ public final class ReaderStore {
         }
     }
 
+    /// A card's code or sign-in link: from its loaded body when there is one, else from the cached row.
+    public func signIn(for message: CachedMessage) -> SignIn? {
+        bodies[message.messageID]?.loaded?.signIn ?? message.signIn
+    }
+
     /// The fit zoom last measured for a card, so a fresh web view can start at it.
     public func zoom(for messageID: String) -> Double? { zooms[messageID] }
 

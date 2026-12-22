@@ -173,6 +173,10 @@ private struct MessageCard: View {
                 DraftBar { model?.editDraft(message) }
                     .padding(.top, 12)
             }
+            if let model, let signIn = reader.signIn(for: message) {
+                SignInBar(message: message, signIn: signIn, model: model)
+                    .padding(.top, 12)
+            }
             let body = reader.bodies[message.messageID]
             if body?.loaded?.rendered.blockedRemoteContent == true {
                 RemoteImagesBar(reader: reader, message: message)

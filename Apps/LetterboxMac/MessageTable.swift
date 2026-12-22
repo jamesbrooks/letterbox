@@ -166,6 +166,22 @@ struct MessageTable: NSViewRepresentable {
             }
         }
 
+        private func copied(_ row: ListRow) -> Bool {
+            row.conversation.signInMessage.map(parent.model.copies.showsCopied) ?? false
+        }
+
+        /// Copies a row's code from its chip without selecting the row; the chip says Copied for a moment.
+        func copyChip(row index: Int) {
+            guard index >= 0, index < items.count, case .row(let row) = items[index],
+                  let signIn = row.signIn, let message = row.conversation.signInMessage else { return }
+            parent.model.copySignIn(signIn, of: message)
+            refreshVisible()
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(SignInCopies.copiedFor))
+                self?.refreshVisible()
+            }
+        }
+
         func arrow(_ delta: Int, extending: Bool) {
             let mail = parent.mail
             if extending {
@@ -251,7 +267,7 @@ struct MessageTable: NSViewRepresentable {
             for index in visible.lowerBound ..< visible.upperBound {
                 guard case .row(let row) = items[index],
                       let cell = table.view(atColumn: 0, row: index, makeIfNecessary: false) as? MessageCellView else { continue }
-                cell.configure(row, isSelected: selection.contains(row.id), highlights: highlights, circles: circles, theme: parent.theme)
+                cell.configure(row, isSelected: selection.contains(row.id), highlights: highlights, circles: circles, copied: copied(row), theme: parent.theme)
             }
         }
 
@@ -290,7 +306,7 @@ struct MessageTable: NSViewRepresentable {
                 return cell
             case .row(let item):
                 let cell = tableView.makeView(withIdentifier: MessageCellView.identifier, owner: nil) as? MessageCellView ?? MessageCellView()
-                cell.configure(item, isSelected: selection.contains(item.id), highlights: highlights, circles: circles, theme: parent.theme)
+                cell.configure(item, isSelected: selection.contains(item.id), highlights: highlights, circles: circles, copied: copied(item), theme: parent.theme)
                 if row == items.count - 1 { parent.mail.reachedEndOfList() }
                 return cell
             case .loadingMore:
@@ -401,6 +417,12 @@ final class ListTableView: NSTableView {
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let row = row(at: convert(event.locationInWindow, from: nil))
+        if row >= 0, event.modifierFlags.intersection([.command, .shift]).isEmpty,
+           let cell = view(atColumn: 0, row: row, makeIfNecessary: false) as? MessageCellView,
+           cell.chipContains(cell.convert(event.locationInWindow, from: nil)) {
+            coordinator?.copyChip(row: row)
+            return
+        }
         coordinator?.click(row: row, modifiers: event.modifierFlags)
     }
 
@@ -469,13 +491,14 @@ final class MessageCellView: NSTableCellView {
     private let flag = NSImageView(image: NSImage(systemSymbolName: "flag.fill", accessibilityDescription: "Flagged") ?? NSImage())
     private let divider = NSView()
     private let circle = SenderCircleView()
+    private let chip = CopyChipView()
     private var fill = NSColor.clear
 
     init() {
         super.init(frame: .zero)
         identifier = Self.identifier
         wantsLayer = true
-        for view in [sender, time, subject, count, snippet, dot, divider, flag, circle] { addSubview(view) }
+        for view in [sender, time, subject, count, snippet, dot, divider, flag, circle, chip] { addSubview(view) }
         flag.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .regular)
         flag.contentTintColor = NSColor(srgbRed: 0xf5 / 255, green: 0xa6 / 255, blue: 0x23 / 255, alpha: 1)
         time.alignment = .right
@@ -491,7 +514,7 @@ final class MessageCellView: NSTableCellView {
     override var isOpaque: Bool { true }
     override var isFlipped: Bool { true }
 
-    func configure(_ row: ListRow, isSelected: Bool, highlights: [String], circles: Bool, theme: Theme) {
+    func configure(_ row: ListRow, isSelected: Bool, highlights: [String], circles: Bool, copied: Bool, theme: Theme) {
         let conversation = row.conversation
         fill = isSelected ? theme[.rowSelection].nsColor : theme[.list].nsColor
         let primary = isSelected ? theme[.rowSelectionText].nsColor : theme[.text].nsColor
@@ -518,8 +541,27 @@ final class MessageCellView: NSTableCellView {
         if circles { circle.configure(conversation.circle, fill: fill) }
         dot.layer?.backgroundColor = theme[.accent].nsColor.cgColor
         divider.layer?.backgroundColor = theme[.divider].nsColor.cgColor
-        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
+        chip.isHidden = row.signIn == nil
+        if let signIn = row.signIn {
+            let accent = theme[.accent].nsColor
+            chip.configure(
+                title: copied ? "Copied" : signIn.chipTitle,
+                ink: isSelected ? fill : accent,
+                fill: isSelected ? primary : accent.withAlphaComponent(theme.colorScheme == .dark ? 0.2 : 0.12),
+                background: fill
+            )
+        }
+        let code: String? = switch row.signIn {
+        case .code(let code): "Sign-in code \(CodeDetector.display(code))"
+        case .link: "Sign-in link"
+        case nil: nil
+        }
+        setAccessibilityLabel([conversation.isUnread ? "Unread" : nil, conversation.isFlagged ? "Flagged" : nil, conversation.sender, conversation.subject, code, row.time, conversation.snippet].compactMap { $0 }.joined(separator: ", "))
         needsLayout = true
+    }
+
+    func chipContains(_ point: NSPoint) -> Bool {
+        !chip.isHidden && chip.frame.insetBy(dx: -3, dy: -3).contains(point)
     }
 
     /// The field's text with every word starting with a search term marked, as Mail does.
@@ -546,7 +588,10 @@ final class MessageCellView: NSTableCellView {
         sender.frame = NSRect(x: left, y: 9, width: max(content - timeWidth - 8, 0), height: 17)
         let countWidth = count.stringValue.isEmpty ? 0 : ceil(count.intrinsicContentSize.width)
         count.frame = NSRect(x: width - right - countWidth, y: 28, width: countWidth, height: 15)
-        subject.frame = NSRect(x: left, y: 28, width: max(content - countWidth - (countWidth > 0 ? 6 : 0), 0), height: 15)
+        let countSpace = countWidth + (countWidth > 0 ? 6 : 0)
+        let chipWidth = chip.isHidden ? 0 : chip.preferredWidth
+        chip.frame = NSRect(x: width - right - countSpace - chipWidth, y: 27, width: chipWidth, height: 17)
+        subject.frame = NSRect(x: left, y: 28, width: max(content - countSpace - (chipWidth > 0 ? chipWidth + 6 : 0), 0), height: 15)
         snippet.frame = NSRect(x: left, y: 45, width: content, height: 30)
         dot.frame = NSRect(x: 12, y: 13, width: 9, height: 9)
         flag.frame = NSRect(x: 11, y: 29, width: 11, height: 12)

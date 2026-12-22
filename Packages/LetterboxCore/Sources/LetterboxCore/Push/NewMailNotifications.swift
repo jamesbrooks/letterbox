@@ -8,6 +8,8 @@ public struct MailNotification: Equatable, Sendable {
     public var body: String
     public var accountID: String?
     public var threadID: String?
+    /// What the notification's Copy action copies.
+    public var signIn: SignIn?
 
     /// The list row a click on this notification selects, if it's about one conversation.
     public var conversationID: String? {
@@ -32,6 +34,11 @@ public enum NewMailNotifications {
     public static func plan(_ messages: [CachedMessage], accountNames: [String: String] = [:]) -> [MailNotification] {
         guard !messages.isEmpty else { return [] }
         if messages.count > burstLimit {
+            let coded = messages.filter { $0.signIn != nil }
+            if !coded.isEmpty {
+                // Codes keep their own alert, so their Copy action survives a burst.
+                return coded.map(single) + plan(messages.filter { $0.signIn == nil }, accountNames: accountNames)
+            }
             var senders: [String] = []
             for message in messages where !senders.contains(sender(message)) { senders.append(sender(message)) }
             let shown = senders.prefix(3).joined(separator: ", ")
@@ -46,16 +53,27 @@ public enum NewMailNotifications {
                 threadID: nil
             )]
         }
-        return messages.map { message in
-            MailNotification(
-                id: message.id,
-                title: sender(message),
-                subtitle: message.subject.isEmpty ? "(No Subject)" : message.subject,
-                body: message.snippet,
-                accountID: message.accountID,
-                threadID: message.threadID
-            )
-        }
+        return messages.map(single)
+    }
+
+    static func single(_ message: CachedMessage) -> MailNotification {
+        MailNotification(
+            id: message.id,
+            title: sender(message),
+            subtitle: message.subject.isEmpty ? "(No Subject)" : message.subject,
+            body: body(message),
+            accountID: message.accountID,
+            threadID: message.threadID,
+            signIn: message.signIn
+        )
+    }
+
+    /// The snippet, led by the code when the snippet doesn't already show it.
+    static func body(_ message: CachedMessage) -> String {
+        guard let code = message.code else { return message.snippet }
+        let shown = CodeDetector.display(code)
+        if message.snippet.contains(shown) || message.snippet.contains(code) { return message.snippet }
+        return message.snippet.isEmpty ? "Code \(shown)" : "Code \(shown)\n\(message.snippet)"
     }
 
     static func sender(_ message: CachedMessage) -> String {

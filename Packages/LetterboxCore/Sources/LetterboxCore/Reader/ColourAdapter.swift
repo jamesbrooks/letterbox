@@ -78,6 +78,12 @@ struct ColourAdapter {
 }
 
 extension ThemeColor {
+    /// White for labels on this colour when it reads well enough for bold UI text, else near-black.
+    public var legibleInk: ThemeColor {
+        let white = ThemeColor(red: 1, green: 1, blue: 1)
+        return contrast(with: white) >= 3 ? white : ThemeColor(red: 0.08, green: 0.08, blue: 0.1)
+    }
+
     var luminance: Double {
         func linear(_ c: Double) -> Double { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)

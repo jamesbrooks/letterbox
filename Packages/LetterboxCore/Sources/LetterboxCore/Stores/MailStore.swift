@@ -83,9 +83,20 @@ public struct ListRow: Identifiable, Equatable, Sendable {
     public var conversation: Conversation
     public var time: String
     public var group: DayGroup
+    /// The chip's code or link: only from the last day, since codes go stale in minutes.
+    public var signIn: SignIn?
     public var id: String { conversation.id }
     /// Distinct per section, so a row that moves between day groups gets a fresh view.
     public var viewID: String { "\(group.rawValue)/\(conversation.id)" }
+}
+
+extension ListRow {
+    static let signInLifetime: TimeInterval = 24 * 60 * 60
+
+    init(conversation: Conversation, time: String, group: DayGroup, now: Date) {
+        self.init(conversation: conversation, time: time, group: group)
+        if let message = conversation.signInMessage, now.timeIntervalSince(message.date) < Self.signInLifetime { signIn = message.signIn }
+    }
 }
 
 public struct ListSection: Identifiable, Equatable, Sendable {
@@ -138,6 +149,8 @@ public final class MailStore {
     public private(set) var watchProblems: [String] = []
     /// Posts new-mail alerts; the app sets it.
     @ObservationIgnored public var notifier: (@MainActor ([MailNotification]) -> Void)?
+    /// The one place that says a new code or sign-in link arrived; the newest wins.
+    public private(set) var arrivedSignIn: ArrivedSignIn?
     /// A change Gmail refused, shown until dismissed.
     public var notice: String?
     /// Messages in the outbox, oldest first: waiting out the undo window, sending, or failed.
@@ -1069,10 +1082,10 @@ public final class MailStore {
         grouping.now = .now
         let label = grouping.timeLabeler()
         var newSections = grouping.sections(local, date: \.date).map { section in
-            ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group) })
+            ListSection(group: section.group, rows: section.items.map { ListRow(conversation: $0, time: label($0.date), group: section.group, now: grouping.now) })
         }
         if !older.isEmpty {
-            newSections.append(ListSection(group: .gmailResults, rows: older.map { ListRow(conversation: $0, time: label($0.date), group: .gmailResults) }))
+            newSections.append(ListSection(group: .gmailResults, rows: older.map { ListRow(conversation: $0, time: label($0.date), group: .gmailResults, now: grouping.now) }))
         }
         if newSections != sections { sections = newSections }
         if !loggedFirstList && !newSections.isEmpty {
@@ -1308,7 +1321,9 @@ extension MailStore {
 
     func notifyArrivals(_ service: AccountService) async {
         let arrivals = await service.engine.takeArrivals()
-        guard !arrivals.isEmpty, let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
+        guard !arrivals.isEmpty else { return }
+        await detectSignIns(arrivals, accountID: service.accountID, cache: service.engine.cache)
+        guard let account = config.accounts.first(where: { $0.id == service.accountID }), account.notifications else { return }
         let fresh = arrivals.filter { !notifiedIDs.contains("\(account.id)/\($0)") }
         guard !fresh.isEmpty else { return }
         let cache = service.engine.cache
@@ -1322,6 +1337,31 @@ extension MailStore {
         guard !plan.isEmpty else { return }
         Log.push.info("Notifying \(selected.count) new messages for \(accountID, privacy: .public)")
         notifier?(plan)
+    }
+}
+
+/// A code or sign-in link that has just arrived in new mail.
+public struct ArrivedSignIn: Equatable, Sendable {
+    public var message: CachedMessage
+    public var signIn: SignIn
+}
+
+extension MailStore {
+    /// Looks for codes in new mail, reading the body of likely mail, and announces the newest through `arrivedSignIn`.
+    func detectSignIns(_ messageIDs: [String], accountID: String, cache: MailCache) async {
+        var messages = await Task.detached { (try? cache.messages(messageIDs, accountID: accountID)) ?? [] }.value
+        messages = messages.filter { $0.has("INBOX") && !$0.has("SENT") && !$0.has("DRAFT") }
+        if let loader = services?.bodyLoader {
+            for (index, message) in messages.enumerated() where BodyLoader.isWorthReading(message) {
+                do {
+                    if let found = try await loader.detectSignIn(in: message) { messages[index] = found }
+                } catch {
+                    Log.sync.info("Couldn't fetch a body to look for a code: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+        guard let newest = messages.filter({ $0.signIn != nil }).max(by: { $0.date < $1.date }), let signIn = newest.signIn else { return }
+        arrivedSignIn = ArrivedSignIn(message: newest, signIn: signIn)
     }
 }
 

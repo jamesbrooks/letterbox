@@ -72,6 +72,7 @@ final class AppModel {
     var isComposeKey = false
     @ObservationIgnored let composeWindows = ComposeWindows()
     let find = ReaderFind()
+    let copies = SignInCopies()
     /// Bumped by Mailbox Search (⌥⌘F) to focus the search field.
     var searchRequests = 0
     /// The window is too narrow for the sidebar, so it's hidden though the person hasn't hidden it.

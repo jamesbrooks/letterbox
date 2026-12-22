@@ -11,8 +11,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     private var pendingOpen: String??
     private var authorization: Task<Bool, Never>?
 
+    static let codeCategory = "signInCode"
+    static let linkCategory = "signInLink"
+    static let copyAction = "copy"
+
     func install() {
-        UNUserNotificationCenter.current().delegate = self
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        // No .foreground option, so copying leaves Letterbox in the background.
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: Self.codeCategory, actions: [UNNotificationAction(identifier: Self.copyAction, title: "Copy Code")], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.linkCategory, actions: [UNNotificationAction(identifier: Self.copyAction, title: "Copy Link")], intentIdentifiers: []),
+        ])
     }
 
     @MainActor
@@ -36,7 +46,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
                 content.body = notification.body
                 content.sound = .default
                 if let accountID = notification.accountID { content.threadIdentifier = accountID }
-                if let id = notification.conversationID { content.userInfo = ["conversation": id] }
+                var info: [String: String] = [:]
+                if let id = notification.conversationID { info["conversation"] = id }
+                if let signIn = notification.signIn {
+                    info["copy"] = signIn.copyText
+                    content.categoryIdentifier = signIn.isCode ? Self.codeCategory : Self.linkCategory
+                }
+                content.userInfo = info
                 let request = UNNotificationRequest(identifier: notification.id, content: content, trigger: nil)
                 do {
                     try await UNUserNotificationCenter.current().add(request)
@@ -75,6 +91,10 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate, @unchecked Sen
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        if response.actionIdentifier == Self.copyAction, let value = response.notification.request.content.userInfo["copy"] as? String {
+            await MainActor.run { Pasteboard.copySecret(value) }
+            return
+        }
         let conversation = response.notification.request.content.userInfo["conversation"] as? String
         await MainActor.run {
             NSApp.activate()
