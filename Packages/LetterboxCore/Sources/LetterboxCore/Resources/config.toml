@@ -1,4 +1,4 @@
-theme = "baseline"
+theme = "baseline"            # a file in themes/: baseline, slate, ember, midnight, moss, plum, paper
 
 [sync]
 recent_messages = 1500      # per account, kept locally

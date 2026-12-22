@@ -493,7 +493,7 @@ final class MessageCellView: NSTableCellView {
         let secondary = isSelected ? theme[.rowSelectionSecondaryText].nsColor : theme[.secondaryText].nsColor
         layer?.backgroundColor = fill.cgColor
         for field in [sender, time, subject, count, snippet] { field.backgroundColor = fill }
-        let mark = isSelected ? NSColor.white.withAlphaComponent(0.28) : theme[.accent].nsColor.withAlphaComponent(0.28)
+        let mark = isSelected && theme.colorScheme == .dark ? NSColor.white.withAlphaComponent(0.28) : theme[.accent].nsColor.withAlphaComponent(0.28)
         sender.stringValue = conversation.sender
         sender.textColor = primary
         time.stringValue = row.time

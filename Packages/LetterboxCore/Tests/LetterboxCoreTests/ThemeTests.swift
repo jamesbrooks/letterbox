@@ -21,6 +21,23 @@ struct ThemeTests {
         }
     }
 
+    @Test func paperIsLightAndItsTextReadsAtFourAndAHalfToOne() throws {
+        let url = try #require(ConfigFolder.starterURL(for: "paper", theme: true))
+        let theme = try Theme.parse(try String(contentsOf: url, encoding: .utf8), name: "paper", file: "paper.toml")
+        #expect(theme[.window].luminance > 0.5)
+        let pairs: [(Theme.ColorKey, Theme.ColorKey)] = [
+            (.text, .window), (.text, .sidebar), (.text, .list), (.text, .reader), (.text, .messageCard), (.text, .searchField),
+            (.secondaryText, .list), (.secondaryText, .reader), (.secondaryText, .messageCard), (.secondaryText, .searchField),
+            (.groupLabel, .sidebar), (.groupLabel, .list), (.sidebarSelectionText, .sidebarSelection),
+            (.rowSelectionText, .rowSelection), (.rowSelectionSecondaryText, .rowSelection),
+            (.accent, .reader), (.accent, .messageCard), (.accent, .sidebar), (.threadCount, .list),
+        ]
+        for (text, background) in pairs {
+            let ratio = theme[text].contrast(with: theme[background])
+            #expect(ratio >= 4.5, "\(text.rawValue) on \(background.rawValue) is \(ratio):1")
+        }
+    }
+
     @Test func baselineHasDesignValues() {
         let theme = Theme.baseline
         #expect(theme[.sidebar] == ThemeColor(parsing: "#2b2b2d"))

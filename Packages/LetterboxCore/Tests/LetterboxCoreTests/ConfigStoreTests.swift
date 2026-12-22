@@ -23,7 +23,7 @@ final class ConfigStoreTests {
 
     @Test func firstRunCreatesFolderStarterConfigAndThemes() throws {
         let created = try folder.createMissingFiles()
-        #expect(created.count == 7)
+        #expect(created.count == ConfigFolder.themeNames.count + 1)
         #expect(FileManager.default.fileExists(atPath: folder.configFile.path))
         for name in ConfigFolder.themeNames {
             #expect(FileManager.default.fileExists(atPath: folder.themeFile(name).path))
@@ -36,8 +36,19 @@ final class ConfigStoreTests {
         try FileManager.default.createDirectory(at: folder.themesFolder, withIntermediateDirectories: true)
         try write("theme = \"moss\"\n", to: folder.configFile)
         let created = try folder.createMissingFiles()
-        #expect(created.count == 6)
+        #expect(created.count == ConfigFolder.themeNames.count)
         #expect(try String(contentsOf: folder.configFile, encoding: .utf8) == "theme = \"moss\"\n")
+    }
+
+    @Test func anExistingFolderGainsNewThemesWithoutLosingEdits() throws {
+        try FileManager.default.createDirectory(at: folder.themesFolder, withIntermediateDirectories: true)
+        try write("theme = \"slate\"\n", to: folder.configFile)
+        for name in ConfigFolder.themeNames where name != "paper" {
+            try write("sidebar = \"#123456\"\n", to: folder.themeFile(name))
+        }
+        let created = try folder.createMissingFiles()
+        #expect(created == [folder.themeFile("paper")])
+        #expect(try String(contentsOf: folder.themeFile("slate"), encoding: .utf8) == "sidebar = \"#123456\"\n")
     }
 
     @Test func startLoadsConfigAndTheme() throws {

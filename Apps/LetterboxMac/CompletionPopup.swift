@@ -87,6 +87,7 @@ final class CompletionPopup: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let origin = window.convertPoint(toScreen: NSPoint(x: anchor.minX - 8, y: anchor.minY - 4))
         panel.setFrame(NSRect(x: origin.x, y: origin.y - height, width: width, height: height), display: true)
         for view in panel.contentView?.subviews ?? [] { view.frame = panel.contentView?.bounds ?? .zero }
+        panel.appearance = window.effectiveAppearance
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
         panel.orderFront(nil)
         panel.invalidateShadow()

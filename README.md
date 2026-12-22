@@ -50,7 +50,7 @@ The iPhone badge comes from the push relay in [Relay/](Relay/README.md), a Cloud
 Letterbox keeps its settings in iCloud Drive, in `Letterbox/config.toml`, with themes in `Letterbox/themes/`. It writes a starter config and the built-in themes on first launch, and reloads them whenever a file changes. If a file has an error, a banner shows the file and line.
 
 ```toml
-theme = "baseline"            # a file in themes/: baseline, slate, ember, midnight, moss, plum
+theme = "baseline"            # a file in themes/: baseline, slate, ember, midnight, moss, plum, paper
 
 [sync]
 recent_messages = 1500        # per account, kept locally

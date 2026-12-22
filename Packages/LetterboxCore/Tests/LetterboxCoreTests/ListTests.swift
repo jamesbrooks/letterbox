@@ -283,5 +283,12 @@ struct SanitizerTests {
     @Test func lightReaderKeepsDarkSenderColours() {
         let rendered = BodyRenderer.sanitize(#"<span style="color: rgb(0, 0, 0)">Hi</span>"#, allowRemote: false, palette: .light)
         #expect(rendered.html.contains("color: rgb(0, 0, 0)"))
+        #expect(rendered.html.contains(#"<meta name="color-scheme" content="light">"#))
+        let adapter = ColourAdapter(palette: .light)!
+        let adapted = try! #require(adapter.adapt("#ffd60a"))
+        let darkened = try! #require(ColourAdapter.parse(adapted))
+        #expect(darkened.contrast(with: adapter.background) >= ColourAdapter.minimumContrast)
+        #expect(darkened.luminance < ThemeColor(parsing: "#ffd60a")!.luminance)
+        #expect(adapter.adapt("#f2f2f2") == ReaderPalette.light.text)
     }
 }

@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ConfigFolder: Sendable {
-    public static let themeNames = ["baseline", "slate", "ember", "midnight", "moss", "plum"]
+    public static let themeNames = ["baseline", "slate", "ember", "midnight", "moss", "plum", "paper"]
 
     public let root: URL
 

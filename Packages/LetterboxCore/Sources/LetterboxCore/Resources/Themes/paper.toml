@@ -1,0 +1,27 @@
+# Paper (light, warm grey sides)
+name = "paper"
+
+window = "#ffffff"
+sidebar = "#eceae6"
+sidebar_selection = "#d9d6d0"
+sidebar_selection_text = "#1c1b19"
+sidebar_icon = "accent"
+list = "#ffffff"
+reader = "#ffffff"
+message_card = "#f5f4f1"
+toolbar = "#ffffff"
+pane_border = "#d5d2cc"
+divider = "#e6e4df"
+text = "#1c1b19"
+secondary_text = "#64615b"
+group_label = "#64615b"
+search_field = "#efede9"
+row_selection = "#dbe8fa"
+row_selection_text = "#10233c"
+row_selection_secondary_text = "#40546e"
+row_corner_radius = 0
+row_inset = 0
+email_background = "#ffffff"
+avatar = "#dedad3"
+accent = "#0a5cc2"
+thread_count = "accent"
