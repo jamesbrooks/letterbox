@@ -2,7 +2,7 @@
 # Builds a Release Letterbox and installs it in /Applications, or with --notarize a notarized zip and disk image. See README "Release".
 set -euo pipefail
 
-TEAM=Y5FXS63W8V
+source "$(dirname "$0")/signing.sh"
 PROFILE=letterbox-notary
 SCHEME=LetterboxMac
 
@@ -12,7 +12,7 @@ Usage: scripts/release.sh [--notarize | --adhoc] [--no-install]
 
   (no options)  Sign with the Apple Development identity for team $TEAM and install
                 the app in /Applications, quitting and reopening it if it's running.
-                Runs on this Mac only.
+                Also installs the letterbox command. Runs on this Mac only.
   --notarize    Sign with Developer ID, notarize and staple, and write a zip and a
                 disk image to build/release/ for running on another Mac.
   --adhoc       Sign ad hoc instead of with the Apple Development identity.
@@ -49,21 +49,6 @@ fail() {
 
 setting() {
     sed -n "s/^ *$1: *\"\{0,1\}\([^\"]*\)\"\{0,1\} *$/\1/p" project.yml | head -n 1
-}
-
-# Prints the SHA-1 of the first valid identity whose name starts with $1 and whose certificate belongs to $TEAM.
-identity_for_team() {
-    local prefix=$1 hash name
-    while read -r hash name; do
-        [[ "$name" == "\"$prefix"* ]] || continue
-        if security find-certificate -a -Z -p | awk -v h="$hash" '
-            /^SHA-1 hash:/ { keep = ($3 == h) }
-            keep' | openssl x509 -noout -subject 2>/dev/null | grep -q "OU *= *$TEAM"; then
-            echo "$hash"
-            return 0
-        fi
-    done < <(security find-identity -v -p codesigning | awk '/^ *[0-9]+\)/ { $1 = ""; sub(/^ /, ""); print }')
-    return 1
 }
 
 version=$(setting MARKETING_VERSION)
@@ -161,6 +146,11 @@ if $local_only; then
         ditto "$app" /Applications/Letterbox.app
         if $running; then open /Applications/Letterbox.app; fi
         echo "==> Done: /Applications/Letterbox.app ($version, build $build)"
+        if $adhoc; then
+            echo "==> Skipping the letterbox command, which needs the Apple Development identity"
+        else
+            scripts/install-cli.sh
+        fi
     else
         echo "==> Done: $root/$app"
     fi

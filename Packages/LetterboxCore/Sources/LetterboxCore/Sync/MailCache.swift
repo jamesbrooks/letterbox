@@ -167,6 +167,11 @@ public struct WatchState: Equatable, Sendable {
     }
 }
 
+public enum CacheAccessError: Error, Equatable {
+    case missing
+    case differentVersion
+}
+
 public final class MailCache: Sendable {
     public let writer: any DatabaseWriter
 
@@ -189,6 +194,21 @@ public final class MailCache: Sendable {
         var configuration = Configuration()
         configuration.busyMode = .timeout(5)
         return try MailCache(writer: DatabasePool(path: url.path, configuration: configuration))
+    }
+
+    private init(readOnly writer: any DatabaseWriter) throws {
+        self.writer = writer
+        let applied = try writer.read { try Self.migrator.appliedIdentifiers($0) }
+        guard applied == Set(Self.migrator.migrations) else { throw CacheAccessError.differentVersion }
+    }
+
+    /// Opens the app's cache for reading only: it never migrates, erases or creates the file.
+    public static func readOnly(at url: URL) throws -> MailCache {
+        guard FileManager.default.fileExists(atPath: url.path) else { throw CacheAccessError.missing }
+        var configuration = Configuration()
+        configuration.readonly = true
+        configuration.busyMode = .timeout(5)
+        return try MailCache(readOnly: DatabasePool(path: url.path, configuration: configuration))
     }
 
     public static var defaultURL: URL {

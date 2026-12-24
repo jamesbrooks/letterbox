@@ -125,16 +125,26 @@ public struct BodyLoader: Sendable {
         return try await client.attachment(messageID: message.messageID, attachmentID: attachmentID)
     }
 
-    private func cachedOrFetched(_ message: CachedMessage) async throws -> CachedBody {
-        if let body = try cache.body(messageID: message.messageID, accountID: message.accountID) { return body }
-        guard let client = clients(message.accountID) else { throw AuthError.signInRequired }
-        let full = try await client.message(id: message.messageID, format: .full)
+    /// The full message from the server, with bodies too large to come inline filled in; nothing is cached.
+    static func fetchContent(messageID: String, client: GmailClient) async throws -> (message: GmailMessage, content: MessageContent) {
+        let full = try await client.message(id: messageID, format: .full)
+        return (full, try await content(of: full, client: client))
+    }
+
+    static func content(of full: GmailMessage, client: GmailClient) async throws -> MessageContent {
         var content = MessageContent(payload: full.payload)
         for pending in content.pendingBodies {
-            let data = try await client.attachment(messageID: message.messageID, attachmentID: pending.attachmentID)
+            let data = try await client.attachment(messageID: full.id, attachmentID: pending.attachmentID)
             let text = MessageContent.decode(data, charset: pending.charset)
             if pending.isHTML { content.html = (content.html ?? "") + text } else if content.text == nil { content.text = text }
         }
+        return content
+    }
+
+    private func cachedOrFetched(_ message: CachedMessage) async throws -> CachedBody {
+        if let body = try cache.body(messageID: message.messageID, accountID: message.accountID) { return body }
+        guard let client = clients(message.accountID) else { throw AuthError.signInRequired }
+        let content = try await Self.fetchContent(messageID: message.messageID, client: client).content
         var inline: [String: String] = [:]
         var budget = maxInlineImageBytes
         for attachment in content.attachments where attachment.isInline && attachment.mimeType.hasPrefix("image/") {

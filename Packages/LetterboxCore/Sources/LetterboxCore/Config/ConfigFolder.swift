@@ -35,3 +35,13 @@ public struct ConfigFolder: Sendable {
         return created
     }
 }
+
+#if os(macOS)
+extension ConfigFolder {
+    /// `iCloud Drive/Letterbox/`, which the Mac reads by path.
+    public static var iCloud: ConfigFolder {
+        ConfigFolder(root: FileManager.default.homeDirectoryForCurrentUser
+            .appending(path: "Library/Mobile Documents/com~apple~CloudDocs/Letterbox", directoryHint: .isDirectory))
+    }
+}
+#endif

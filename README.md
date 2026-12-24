@@ -45,6 +45,21 @@ xcodebuild -project Letterbox.xcodeproj -scheme LetterboxMac -derivedDataPath bu
 
 The iPhone badge comes from the push relay in [Relay/](Relay/README.md), a Cloudflare Worker that turns Gmail's Pub/Sub notices into APNs pushes. The Mac app doesn't need it.
 
+## Command line
+
+`letterbox` searches and reads mail from a terminal, so scripts and coding agents can use it. It can't send or change anything, and it works with the app closed. It prints JSON.
+
+```sh
+letterbox accounts
+letterbox search "from:sam@example.net tiles"            # recent mail, from the local cache
+letterbox search "from:sam@example.net tiles" --remote   # all mail
+letterbox show personal/18c1                             # one message, with its attachments listed
+letterbox thread personal/18c0
+letterbox attachment personal/18c1 --out ~/Downloads
+```
+
+`scripts/release.sh` installs it in `~/.local/bin` along with the app, and `scripts/install-cli.sh` installs it alone. The app has to be in `/Applications` and signed in. macOS asks for Keychain access the first time the command reads each account's sign-in; choose Always Allow.
+
 ## Configuration
 
 Letterbox keeps its settings in iCloud Drive, in `Letterbox/config.toml`, with themes in `Letterbox/themes/`. It writes a starter config and the built-in themes on first launch, and reloads them whenever a file changes. If a file has an error, a banner shows the file and line.
