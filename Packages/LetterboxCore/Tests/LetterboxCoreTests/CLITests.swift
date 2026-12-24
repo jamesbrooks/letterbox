@@ -136,7 +136,89 @@ struct CLITestsReader {
         let output = try await reader.search("boiler", account: nil, limit: 2, remote: true)
         #expect(output.source == .gmail)
         #expect(output.errors == nil)
-        #expect(output.results.map(\.message) == ["personal/c", "work/b"])
+        #expect(output.results.map(\.message) == ["personal/c", "work/b", "personal/a"])
+        #expect(output.more == false)
+        #expect(output.moreIn == nil)
+    }
+
+    @Test func remoteSearchNamesTheMessageThatMatched() async throws {
+        server.add(FakeGmailServer.Message(id: "asked", threadID: "t", from: "James <me@example.com>", to: "henry@example.net", subject: "Time off", date: .at("2026-12-01T00:00:00Z"), text: "Can I take leave in January?"), to: "me@example.com")
+        server.add(FakeGmailServer.Message(id: "reply", threadID: "t", from: "Henry <henry@example.net>", subject: "Re: Time off", date: .at("2026-12-02T00:00:00Z"), text: "Sure"), to: "me@example.com")
+        let result = try #require(try await reader.search("from:james leave", account: "personal", limit: 20, remote: true).results.first)
+        #expect(result.message == "personal/reply")
+        #expect(result.thread == "personal/t")
+        let matched = try #require(result.matchedMessage)
+        #expect(matched.message == "personal/asked")
+        #expect(matched.from == "James <me@example.com>")
+        #expect(matched.date == .at("2026-12-01T00:00:00Z"))
+        #expect(matched.snippet == "Can I take leave in January?")
+    }
+
+    @Test func cacheSearchNamesTheMessageThatMatched() async throws {
+        try seedCache()
+        let result = try #require(try await reader.search("tiles", account: nil, limit: 20, remote: false).results.first)
+        #expect(result.matchedMessage?.message == "personal/m1")
+    }
+
+    @Test(arguments: [true, false])
+    func oneAccountCannotCrowdOutTheOther(remote: Bool) async throws {
+        for (id, email, account, date) in [("p1", "me@example.com", "personal", "2026-12-03T00:00:00Z"), ("p2", "me@example.com", "personal", "2026-12-02T00:00:00Z"), ("w1", "me@work.example", "work", "2020-01-01T00:00:00Z")] {
+            server.add(FakeGmailServer.Message(id: id, subject: "Overtime", date: .at(date)), to: email)
+            try cache.replaceThread(GmailThread(id: id, historyId: "0", messages: [CLITests.gmail(id, thread: id, subject: "Overtime")]), for: account)
+        }
+        let cut = try await reader.search("overtime", account: nil, limit: 1, remote: remote)
+        #expect(cut.results.map(\.account).sorted() == ["personal", "work"])
+        #expect(cut.more)
+        #expect(cut.moreIn == ["personal"])
+        let whole = try await reader.search("overtime", account: nil, limit: 2, remote: remote)
+        #expect(whole.results.count == 3)
+        #expect(!whole.more)
+        #expect(whole.moreIn == nil)
+    }
+
+    @Test func snippetsCentreOnAMatchDeepInTheBody() async throws {
+        let body = String(repeating: "filler words ", count: 60) + "the overtime rate is double " + String(repeating: "closing words ", count: 60)
+        server.add(FakeGmailServer.Message(id: "a", subject: "Roster", text: body), to: "me@example.com")
+        let matched = try #require(try await reader.search("overtime", account: "personal", limit: 20, remote: true).results.first?.matchedMessage)
+        #expect(matched.snippet.contains("overtime rate is double"))
+        #expect(matched.snippet.count <= MatchSnippet.length + 2)
+        #expect(server.requestCount(pathContains: "/messages/a") == 1)
+        _ = try await reader.search("roster", account: "personal", limit: 20, remote: true)
+        #expect(server.requestCount(pathContains: "/messages/a") == 1)
+    }
+
+    @Test func cachedBodiesCentreSnippetsWithoutTheNetwork() async throws {
+        try seedCache()
+        try cache.storeBody(CachedBody(accountID: "personal", messageID: "m1", html: nil, text: String(repeating: "filler ", count: 80) + "grout colour", attachments: [], inlineImages: [:], lastAccess: .now), limitBytes: 1_000_000)
+        let result = try #require(try await reader.search("grout", account: nil, limit: 20, remote: false).results.first)
+        #expect(result.matchedMessage?.snippet.hasSuffix("grout colour") == true)
+        #expect(server.requests.isEmpty)
+    }
+
+    @Test func unchangedCachedThreadsAreNotFetched() async throws {
+        server.add(FakeGmailServer.Message(id: "a", subject: "Boiler"), to: "me@example.com")
+        let client = virtualClient(server, email: "me@example.com", clock: VirtualClock())
+        let thread = try await client.thread(id: "a", format: .metadata)
+        try cache.replaceThread(thread, for: "personal")
+        let before = server.requestCount(pathContains: "/threads/a")
+        #expect(try await reader.search("boiler", account: "personal", limit: 20, remote: true).results.map(\.message) == ["personal/a"])
+        #expect(server.requestCount(pathContains: "/threads/a") == before)
+
+        server.add(FakeGmailServer.Message(id: "b", threadID: "a", subject: "Re: Boiler"), to: "me@example.com")
+        #expect(try await reader.search("boiler", account: "personal", limit: 20, remote: true).results.first?.messagesInThread == 2)
+        #expect(server.requestCount(pathContains: "/threads/a") == before + 1)
+    }
+
+    @Test func invisiblePaddingIsStripped() async throws {
+        let padding = String(repeating: "\u{034F} \u{200C} \u{00AD}\u{2007}\u{FEFF}", count: 40)
+        #expect(MatchSnippet.clean("Big sale\(padding)Shop now") == "Big sale Shop now")
+        #expect(MatchSnippet.clean("Sale\u{200C}\u{200C}\u{200C}") == "Sale")
+        #expect(MatchSnippet.clean("Hi \u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}") == "Hi \u{2764}\u{FE0F} \u{1F468}\u{200D}\u{1F469}")
+        #expect(MatchSnippet.clean("می\u{200C}خواهم") == "می\u{200C}خواهم")
+        server.add(FakeGmailServer.Message(id: "a", subject: "Sale", text: "Big sale\(padding)Shop now"), to: "me@example.com")
+        let result = try #require(try await reader.search("sale", account: "personal", limit: 20, remote: true).results.first)
+        #expect(result.snippet.unicodeScalars.allSatisfy { !$0.properties.isDefaultIgnorableCodePoint })
+        #expect(result.matchedMessage?.snippet == result.snippet)
     }
 
     @Test func oneFailingAccountKeepsTheOthersResults() async throws {

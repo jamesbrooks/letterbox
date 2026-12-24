@@ -14,6 +14,13 @@ public struct SearchOutput: Encodable, Equatable, Sendable {
         case cache, gmail
     }
 
+    public struct Match: Encodable, Equatable, Sendable {
+        public var message: String
+        public var from: String
+        public var date: Date
+        public var snippet: String
+    }
+
     public struct Result: Encodable, Equatable, Sendable {
         public var message: String
         public var thread: String
@@ -25,26 +32,50 @@ public struct SearchOutput: Encodable, Equatable, Sendable {
         public var messagesInThread: Int
         public var unread: Bool
         public var hasAttachment: Bool
+        /// The newest message in the thread that matched; `message` can be a later one that didn't.
+        public var matchedMessage: Match?
 
-        init(_ conversation: Conversation) {
+        init(_ conversation: Conversation, matched: CachedMessage?, matchedSnippet: String?) {
             message = conversation.message.id
             thread = conversation.id
             account = conversation.accountID
             date = conversation.date
             from = conversation.message.from?.formatted ?? ""
             subject = conversation.message.subject
-            snippet = conversation.snippet
+            snippet = MatchSnippet.clean(conversation.snippet)
             messagesInThread = conversation.count
             unread = conversation.isUnread
             hasAttachment = conversation.message.hasAttachment
+            if let matched {
+                let text = matchedSnippet ?? MatchSnippet.clean(matched.snippet)
+                matchedMessage = Match(message: matched.id, from: matched.from?.formatted ?? "", date: matched.date, snippet: text)
+                if matched.id == message { snippet = text }
+            }
         }
     }
 
     public var source: Source
     public var note: String?
     public var results: [Result]
+    /// Some account had more results than the limit; `moreIn` names which.
+    public var more = false
+    public var moreIn: [String]?
     /// Accounts whose search failed, when others answered.
     public var errors: [String: String]?
+}
+
+extension SearchOutput {
+    init(source: Source, note: String? = nil, found: [MailReader.AccountResults], errors: [String: String]? = nil) {
+        let cut = found.filter(\.more).map(\.accountID).sorted()
+        self.init(
+            source: source,
+            note: note,
+            results: found.flatMap(\.results).sorted { $0.date == $1.date ? $0.thread < $1.thread : $0.date > $1.date },
+            more: !cut.isEmpty,
+            moreIn: cut.isEmpty ? nil : cut,
+            errors: errors
+        )
+    }
 }
 
 public struct AttachmentOutput: Encodable, Equatable, Sendable {
@@ -123,8 +154,8 @@ public struct MailReader: Sendable {
         let ids = try account.map { [try known($0)] } ?? configured.map(\.id)
         let query = SearchQuery(text)
         guard remote || !query.isLocallySupported else {
-            let found = try cache.search(query, scope: nil, accountIDs: ids, limit: limit)
-            return SearchOutput(source: .cache, note: "Searched recent mail only. Add --remote to search everything.", results: found.map(SearchOutput.Result.init))
+            let found = try ids.map { try cachedSearch(query, accountID: $0, limit: limit) }
+            return SearchOutput(source: .cache, note: "Searched recent mail only. Add --remote to search everything.", found: found)
         }
         let outcomes = await withTaskGroup(of: RemoteOutcome.self, returning: [RemoteOutcome].self) { group in
             for id in ids {
@@ -143,21 +174,70 @@ public struct MailReader: Sendable {
         }
         let errors = Dictionary(uniqueKeysWithValues: outcomes.compactMap { outcome in outcome.failure.map { (outcome.accountID, $0) } })
         if !errors.isEmpty, errors.count == ids.count { throw MailReaderError.everyAccountFailed(errors) }
-        let found = outcomes.flatMap(\.found).sorted { $0.date == $1.date ? $0.id < $1.id : $0.date > $1.date }
-        return SearchOutput(source: .gmail, results: found.prefix(limit).map(SearchOutput.Result.init), errors: errors.isEmpty ? nil : errors)
+        return SearchOutput(source: .gmail, found: outcomes.compactMap(\.found), errors: errors.isEmpty ? nil : errors)
+    }
+
+    struct AccountResults: Sendable {
+        var accountID: String
+        var results: [SearchOutput.Result]
+        var more: Bool
     }
 
     private struct RemoteOutcome: Sendable {
         var accountID: String
-        var found: [Conversation] = []
+        var found: AccountResults?
         var failure: String?
     }
 
-    private func remoteSearch(_ query: SearchQuery, accountID: String, limit: Int) async throws -> [Conversation] {
+    private func cachedSearch(_ query: SearchQuery, accountID: String, limit: Int) throws -> AccountResults {
+        let found = try cache.search(query, scope: nil, accountIDs: [accountID], limit: limit)
+        let more = try found.count == limit && cache.search(query, scope: nil, accountIDs: [accountID], limit: limit + 1).count > limit
+        let results = try found.map { conversation in
+            let text = MatchSnippet.isVisible(query, in: conversation.message) ? nil : try cache.bodyText(messageID: conversation.message.messageID, accountID: accountID)
+            return SearchOutput.Result(conversation, matched: conversation.message, matchedSnippet: text.flatMap { MatchSnippet.around(query, in: $0) })
+        }
+        return AccountResults(accountID: accountID, results: results, more: more)
+    }
+
+    private func remoteSearch(_ query: SearchQuery, accountID: String, limit: Int) async throws -> AccountResults {
         let client = try client(accountID)
-        let page = try await GmailSearch.page(query.raw, scope: nil, accountID: accountID, client: client, pageSize: limit)
-        let threads = try await GmailSearch.metadata(page.threadIDs, accountID: accountID, client: client)
-        return threads.compactMap { MailCache.conversation($0.key, $0.value, matched: [], includesHidden: query.includesBinAndSpam) }
+        // The thread list doesn't say which message matched, so the message list is asked the same question.
+        async let threadList = client.threads(query: query.raw, maxResults: limit)
+        async let messageList = client.messages(query: query.raw, maxResults: 500)
+        let (threads, messages) = try await (threadList, messageList)
+        let matches = Dictionary(grouping: messages.messages ?? [], by: \.threadId).mapValues { Set($0.map(\.id)) }
+        let cachedHistory = try cache.threadHistoryIDs(for: accountID)
+
+        let results = try await withThrowingTaskGroup(of: SearchOutput.Result?.self, returning: [SearchOutput.Result].self) { group in
+            for thread in threads.threads ?? [] {
+                let isCurrent = thread.historyId != nil && cachedHistory[thread.id] == thread.historyId
+                group.addTask {
+                    try await remoteResult(ThreadRef(accountID: accountID, threadID: thread.id), query: query, matching: matches[thread.id] ?? [], isCurrent: isCurrent, client: client)
+                }
+            }
+            var results: [SearchOutput.Result] = []
+            for try await result in group { if let result { results.append(result) } }
+            return results
+        }
+        return AccountResults(accountID: accountID, results: results, more: threads.nextPageToken != nil)
+    }
+
+    private func remoteResult(_ thread: ThreadRef, query: SearchQuery, matching: Set<String>, isCurrent: Bool, client: GmailClient) async throws -> SearchOutput.Result? {
+        var messages = isCurrent ? try cache.thread(thread.threadID, accountID: thread.accountID) : []
+        if messages.isEmpty {
+            messages = try await GmailSearch.metadata([thread.threadID], accountID: thread.accountID, client: client)[thread] ?? []
+        }
+        guard let conversation = MailCache.conversation(thread, messages, matched: [], includesHidden: query.includesBinAndSpam) else { return nil }
+        let matched = messages.filter { matching.contains($0.messageID) }.max { $0.date < $1.date }
+        var snippet: String?
+        if let matched, !MatchSnippet.isVisible(query, in: matched) {
+            var text = try cache.bodyText(messageID: matched.messageID, accountID: thread.accountID)
+            if text == nil, let content = try? await BodyLoader.fetchContent(messageID: matched.messageID, client: client).content {
+                text = SearchText.plain(html: content.html, text: content.text)
+            }
+            snippet = text.flatMap { MatchSnippet.around(query, in: $0) }
+        }
+        return SearchOutput.Result(conversation, matched: matched, matchedSnippet: snippet)
     }
 
     public func show(_ reference: String, html: Bool) async throws -> MessageOutput {

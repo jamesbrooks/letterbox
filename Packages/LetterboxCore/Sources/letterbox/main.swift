@@ -8,6 +8,32 @@ func encoded(_ value: some Encodable) throws -> Data {
     return try encoder.encode(value) + Data("\n".utf8)
 }
 
+/// Opens the mail server connection while sign-in is still waiting on its own, which saves a handshake.
+actor WarmingTokens: AccessTokenSource {
+    private let tokens: AccessTokenProvider
+    private let transport: any HTTPTransport
+    private var warmed = false
+
+    init(tokens: AccessTokenProvider, transport: any HTTPTransport) {
+        self.tokens = tokens
+        self.transport = transport
+    }
+
+    func accessToken() async throws -> String {
+        if !warmed {
+            warmed = true
+            var request = URLRequest(url: URL(string: "/", relativeTo: GmailClient.baseURL)!.absoluteURL)
+            request.httpMethod = "HEAD"
+            Task { [transport] in _ = try? await transport.send(request) }
+        }
+        return try await tokens.accessToken()
+    }
+
+    func invalidate() async {
+        await tokens.invalidate()
+    }
+}
+
 func mailReader() throws -> MailReader {
     let file = ConfigFolder.iCloud.configFile
     guard let text = try? String(contentsOf: file, encoding: .utf8) else {
@@ -20,7 +46,7 @@ func mailReader() throws -> MailReader {
     if let oauth = OAuthConfiguration(clientID: app?["LBGoogleClientID"] as? String) {
         for account in config.accounts {
             let tokens = AccessTokenProvider(accountID: account.id, oauth: OAuthClient(configuration: oauth, transport: transport), store: KeychainTokenStore())
-            clients[account.id] = GmailClient(transport: transport, tokens: tokens)
+            clients[account.id] = GmailClient(transport: transport, tokens: WarmingTokens(tokens: tokens, transport: transport))
         }
     }
     return MailReader(cache: try MailCache.readOnly(at: MailCache.defaultURL), accounts: config.accounts) { [clients] in clients[$0] }

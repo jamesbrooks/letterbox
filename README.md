@@ -58,7 +58,7 @@ letterbox thread personal/18c0
 letterbox attachment personal/18c1 --out ~/Downloads
 ```
 
-`scripts/release.sh` installs it in `~/.local/bin` along with the app, and `scripts/install-cli.sh` installs it alone. The app has to be in `/Applications` and signed in. macOS asks for Keychain access the first time the command reads each account's sign-in; choose Always Allow.
+`scripts/release.sh` installs it in `~/.local/bin` along with the app, and `scripts/install-cli.sh` installs it alone. The app has to be in `/Applications` and signed in. `letterbox help` has more search examples. macOS asks for Keychain access the first time the command reads each account's sign-in; choose Always Allow.
 
 ## Configuration
 

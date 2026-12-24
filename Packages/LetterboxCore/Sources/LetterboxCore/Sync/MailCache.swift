@@ -674,6 +674,11 @@ public final class MailCache: Sendable {
         }
     }
 
+    /// The stored body's plain text; unlike `body`, it doesn't count as opening the message.
+    func bodyText(messageID: String, accountID: String) throws -> String? {
+        try writer.read { try String.fetchOne($0, sql: "SELECT plainText FROM body WHERE accountID = ? AND messageID = ?", arguments: [accountID, messageID]) }
+    }
+
     public func storeBody(_ body: CachedBody, limitBytes: Int) throws {
         try writer.write { db in
             try body.save(db)

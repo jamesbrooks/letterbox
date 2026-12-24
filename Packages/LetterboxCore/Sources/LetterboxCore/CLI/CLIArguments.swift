@@ -26,6 +26,15 @@ public enum CLIArguments {
         letterbox help
 
         search looks in the recent mail Letterbox keeps on this Mac. --remote searches everything.
+        It covers every account unless you pass --account. --limit is for each account: 20 by
+        default, 100 at most. "more": true means some account, listed in moreIn, has more results.
+        In each result, message is one message of the thread and matchedMessage is the one that matched.
+
+        Gmail's search operators work:
+          letterbox search "from:sam@example.net subject:invoice has:attachment" --remote
+          letterbox search '"site visit" OR inspection after:2026/09/01' --account work --remote
+          letterbox search "to:billing@example.com newer_than:14d" --limit 50
+
         Put -- before a query that starts with a dash.
         Results are JSON on stdout. Errors are JSON on stderr, with exit code 1, or 2 for bad usage.
         """
