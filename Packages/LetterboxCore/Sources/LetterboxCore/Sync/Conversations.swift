@@ -32,6 +32,8 @@ public struct Conversation: Identifiable, Hashable, Sendable {
     public var sender: String
     /// The oldest unread message, captured before opening marks the thread read.
     public var firstUnreadMessageID: String?
+    /// Every unread message, captured at the same time.
+    public var unreadMessageIDs: Set<String> = []
     /// The thread's newest message with a code or sign-in link.
     public var signInMessage: CachedMessage?
 
@@ -66,6 +68,7 @@ public struct Conversation: Identifiable, Hashable, Sendable {
                 isFlagged: messages.contains { $0.has("STARRED") },
                 sender: sender,
                 firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
+                unreadMessageIDs: Set(counted.filter(\.isUnread).map(\.messageID)),
                 signInMessage: messages.filter { $0.signIn != nil }.max { $0.date < $1.date }
             )
         }

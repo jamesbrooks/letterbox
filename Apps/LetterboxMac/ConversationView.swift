@@ -11,7 +11,7 @@ final class ConversationGeometry {
     var bodyFrames: [String: CGRect] = [:]
 }
 
-/// Mail's conversation stack in a plain `VStack` (a lazy one's size guesses looped on tall cards); web views only near the visible area.
+/// The thread, with messages already read folded to rows, in a plain `VStack` (a lazy one's size guesses looped on tall cards); web views only near the visible area.
 struct ConversationView: View {
     @Environment(\.theme) private var theme
     let reader: ReaderStore
@@ -25,44 +25,22 @@ struct ConversationView: View {
     nonisolated static let space = "conversation"
 
     var body: some View {
-        switch reader.presentation {
-        case .mailStack: stack
-        }
-    }
-
-    private var stack: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: isThread ? 10 : 16) {
-                Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(theme.color(.secondaryText))
-                    .padding(.leading, MessageCard.singleInset)
-                    .padding(.top, 18)
+            VStack(alignment: .leading, spacing: 0) {
+                header
+                    .padding(EdgeInsets(top: 18, leading: MessageCard.inset, bottom: isThread ? 12 : 16, trailing: MessageCard.inset))
                     .id("header")
                 let live = live
-                ForEach(reader.messages, id: \.messageID) { message in
-                    MessageCard(
-                        message: message,
-                        reader: reader,
-                        model: model,
-                        inThread: isThread,
-                        isLive: live.contains(message.messageID),
-                        isFocused: isThread && reader.focusedID == message.messageID,
-                        showsActions: hovered == message.messageID || (hovered == nil && reader.focusedID == message.messageID),
-                        geometry: geometry
-                    )
-                    .id(message.messageID)
-                    .onScrollVisibilityChange(threshold: 0.01) { isVisible in
-                        if isVisible { visible.insert(message.messageID) } else { visible.remove(message.messageID) }
-                    }
-                    .onHover { inside in
-                        if inside { hovered = message.messageID } else if hovered == message.messageID { hovered = nil }
+                ForEach(reader.threadItems) { item in
+                    switch item {
+                    case .message(let message): row(message, isLive: live.contains(message.messageID))
+                    case .fold(_, let count): FoldRow(count: count) { change { reader.unfold() } }
                     }
                 }
             }
             .scrollTargetLayout()
             .coordinateSpace(.named(Self.space))
-            .padding(EdgeInsets(top: 0, leading: MessageCard.edge, bottom: 22, trailing: MessageCard.edge))
+            .padding(.bottom, 22)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollPosition($position)
@@ -71,6 +49,7 @@ struct ConversationView: View {
         .clipped()
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { [geometry] _, y in geometry.offset = y }
         .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { [geometry] _, height in geometry.viewportHeight = height }
+        .background { if let mail = model?.mail { ThreadUpdates(reader: reader, mail: mail) } }
         .task(id: model?.find.reveal) { await reveal() }
         .onChange(of: loadedCount) { _, _ in model?.find.refresh(jumpToFirst: false) }
         .onScrollPhaseChange { _, phase in
@@ -81,9 +60,60 @@ struct ConversationView: View {
             pinned = request.messageID
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
-            scroll(to: request.messageID)
+            place(request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
+    }
+
+    @ViewBuilder private var header: some View {
+        let count = Text(reader.messages.count == 1 ? "1 Message" : "\(reader.messages.count) Messages")
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(theme.color(.secondaryText))
+        if isThread, let conversation = reader.conversation {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(conversation.subject)
+                    .font(.system(size: 17, weight: .semibold))
+                    .textSelection(.enabled)
+                count
+            }
+        } else {
+            count
+        }
+    }
+
+    private func row(_ message: CachedMessage, isLive: Bool) -> some View {
+        let id = message.messageID
+        return VStack(spacing: 0) {
+            if isThread { theme.color(.divider).frame(height: 1) }
+            if isThread, !reader.expandedIDs.contains(id) {
+                ClosedRow(message: message) { change { reader.toggle(message) } }
+            } else {
+                MessageCard(
+                    message: message,
+                    reader: reader,
+                    model: model,
+                    inThread: isThread,
+                    isLive: isLive,
+                    showsActions: hovered == id || (hovered == nil && reader.focusedID == id),
+                    geometry: geometry,
+                    close: { change { reader.toggle(message) } }
+                )
+                .onDisappear { [geometry] in geometry.bodyFrames[id] = nil }
+            }
+        }
+        .id(id)
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+            if isVisible { visible.insert(id) } else { visible.remove(id) }
+        }
+        .onHover { inside in
+            if inside { hovered = id } else if hovered == id { hovered = nil }
+        }
+    }
+
+    /// Opening or closing something means the reader has taken over from the opening position.
+    private func change(_ action: () -> Void) {
+        pinned = nil
+        action()
     }
 
     private func contains(_ id: String) -> Bool { reader.messages.contains { $0.messageID == id } }
@@ -122,10 +152,19 @@ struct ConversationView: View {
         }
     }
 
+    /// Where a thread opens: the top while only closed rows sit above the message, so they stay in view.
+    private func place(_ id: String) {
+        if reader.messages.prefix(while: { $0.messageID != id }).contains(where: { reader.expandedIDs.contains($0.messageID) }) {
+            scroll(to: id)
+        } else {
+            position.scrollTo(edge: .top)
+        }
+    }
+
     /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
     private func keepPlace(old: [String: Double], new: [String: Double]) {
         if let pinned {
-            scroll(to: pinned)
+            place(pinned)
             return
         }
         let ids = reader.messages.map(\.messageID)
@@ -142,7 +181,102 @@ struct ConversationView: View {
     private var live: Set<String> {
         if model?.readerParked == true { return [] }
         let request = reader.scrollRequest.map(\.messageID).flatMap { contains($0) ? $0 : nil }
-        return ConversationLayout.live(ids: reader.messages.map(\.messageID), visible: visible, target: request ?? reader.focusedID)
+        return ConversationLayout.live(ids: reader.messages.map(\.messageID).filter(reader.expandedIDs.contains), visible: visible, target: request ?? reader.focusedID)
+    }
+}
+
+/// Rereads the open thread when mail arrives in it; its own view, so list changes don't rebuild the messages.
+private struct ThreadUpdates: View {
+    let reader: ReaderStore
+    let mail: MailStore
+
+    private struct State: Equatable {
+        var count: Int
+        var newestID: String
+    }
+
+    private var state: State? {
+        guard let id = reader.conversation?.id, let current = mail.conversation(id: id) else { return nil }
+        return State(count: current.count, newestID: current.message.messageID)
+    }
+
+    var body: some View {
+        Color.clear.onChange(of: state) { old, new in
+            if old != nil, new != nil { reader.refresh() }
+        }
+    }
+}
+
+/// A message that isn't open: who, the start of what they wrote, and when.
+private struct ClosedRow: View {
+    @Environment(\.theme) private var theme
+    let message: CachedMessage
+    let open: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: MessageCard.gap) {
+                Avatar(name: message.from?.displayName ?? "?")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(message.from?.displayName ?? "Unknown Sender")
+                            .font(.system(size: 14, weight: .semibold))
+                        Spacer(minLength: 8)
+                        if message.hasAttachment {
+                            Image(systemName: "paperclip")
+                                .accessibilityLabel("Has attachment")
+                                .foregroundStyle(theme.color(.secondaryText))
+                        }
+                        Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                            .font(.system(size: 12))
+                            .foregroundStyle(theme.color(.secondaryText))
+                    }
+                    Text(message.snippet)
+                        .foregroundStyle(theme.color(.secondaryText))
+                }
+                .lineLimit(1)
+            }
+            .padding(.horizontal, MessageCard.inset)
+            .padding(.vertical, 12)
+            .background(isHovered ? theme.color(.text).opacity(0.04) : .clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityHint("Opens the message")
+    }
+}
+
+/// Stands for the messages between two closed rows; clicking it lists them all.
+private struct FoldRow: View {
+    @Environment(\.theme) private var theme
+    let count: Int
+    let unfold: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: unfold) {
+            ZStack(alignment: .leading) {
+                VStack(spacing: 4) {
+                    theme.color(.divider).frame(height: 1)
+                    theme.color(.divider).frame(height: 1)
+                }
+                Text("\(count)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(theme.color(isHovered ? .accent : .secondaryText))
+                    .frame(width: MessageCard.avatar, height: MessageCard.avatar)
+                    .background(theme.color(.reader), in: Circle())
+                    .overlay(Circle().strokeBorder(theme.color(isHovered ? .accent : .divider)))
+                    .padding(.leading, MessageCard.inset)
+            }
+            .frame(height: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help("Show \(count) more messages")
+        .accessibilityLabel("Show \(count) more messages")
     }
 }
 
@@ -151,57 +285,64 @@ private struct MessageCard: View {
     let message: CachedMessage
     let reader: ReaderStore
     let model: AppModel?
-    /// As in Mail.app, only threads of two or more draw each message as a card; a lone message sits on the reader.
     let inThread: Bool
     let isLive: Bool
-    let isFocused: Bool
     let showsActions: Bool
     let geometry: ConversationGeometry
+    let close: () -> Void
     @State private var showsDetails = false
     static let estimatedHeight = 120.0
-    static let edge: CGFloat = 8
-    static let singleInset: CGFloat = 22
-    static let cardInset: CGFloat = 18
+    static let inset: CGFloat = 22
+    static let avatar: CGFloat = 38
+    static let gap: CGFloat = 12
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails)
+            CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails, close: inThread ? close : nil)
                 .onChange(of: showsDetails) { _, shown in if shown { reader.loadDetails(for: message) } }
-            divider
-                .padding(.top, 10)
-            if message.has("DRAFT") {
-                DraftBar { model?.editDraft(message) }
-                    .padding(.top, 12)
-            }
-            if let model, let signIn = reader.signIn(for: message) {
-                SignInBar(message: message, signIn: signIn, model: model)
-                    .padding(.top, 12)
-            }
-            let body = reader.bodies[message.messageID]
-            if body?.loaded?.rendered.blockedRemoteContent == true {
-                RemoteImagesBar(reader: reader, message: message)
-                    .padding(.top, 12)
-            }
-            content(body)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ConversationView.space)) } action: { [geometry, id = message.messageID] in geometry.bodyFrames[id] = $0 }
-                .padding(.top, 12)
-            if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
-                AttachmentStrip(attachments: attachments, message: message, reader: reader)
-                    .padding(.top, 12)
-            }
+            if !inThread { divider.padding(.top, 10) }
+            VStack(alignment: .leading, spacing: 0) { details }
+                .padding(.leading, inThread ? Self.avatar + Self.gap : 0)
         }
-        .padding(.horizontal, inThread ? Self.cardInset : Self.singleInset)
-        .padding(.vertical, inThread ? 16 : 0)
+        .padding(.horizontal, Self.inset)
+        .padding(.vertical, inThread ? 14 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if inThread { RoundedRectangle(cornerRadius: 12).fill(theme.color(.messageCard)) }
+        .overlay(alignment: .top) {
+            if inThread, showsActions { actionBar.offset(y: -14) }
         }
-        .overlay {
-            if isFocused { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.color(.accent).opacity(0.7), lineWidth: 1.5) }
-        }
+        .zIndex(1)
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { reader.focus(message) })
+        .simultaneousGesture(TapGesture().onEnded { if reader.expandedIDs.contains(message.messageID) { reader.focus(message) } })
         .onChange(of: isLive, initial: true) { _, live in if live { reader.requestBody(message) } }
+    }
+
+    @ViewBuilder private var details: some View {
+        if message.has("DRAFT") {
+            DraftBar { model?.editDraft(message) }
+                .padding(.top, 12)
+        }
+        if let model, let signIn = reader.signIn(for: message) {
+            SignInBar(message: message, signIn: signIn, model: model)
+                .padding(.top, 12)
+        }
+        let body = reader.bodies[message.messageID]
+        let showsHistory = reader.historyShownIDs.contains(message.messageID)
+        let rendered = body?.loaded?.rendered.shown(withHistory: showsHistory)
+        if rendered?.blockedRemoteContent == true {
+            RemoteImagesBar(reader: reader, message: message)
+                .padding(.top, 12)
+        }
+        content(body, rendered)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ConversationView.space)) } action: { [geometry, id = message.messageID] in geometry.bodyFrames[id] = $0 }
+            .padding(.top, 12)
+        if body?.loaded?.rendered.trimmed != nil {
+            HistoryButton(isShown: showsHistory) { reader.setHistory(!showsHistory, for: message.messageID) }
+                .padding(.top, 8)
+        }
+        if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
+            AttachmentStrip(attachments: attachments, message: message, reader: reader)
+                .padding(.top, 12)
+        }
     }
 
     private var divider: some View {
@@ -223,7 +364,7 @@ private struct MessageCard: View {
         }
         .foregroundStyle(theme.color(.secondaryText))
         .padding(.horizontal, 4)
-        .background(inThread ? theme.color(.messageCard) : theme.color(.reader), in: Capsule())
+        .background(theme.color(.reader), in: Capsule())
         .overlay(Capsule().strokeBorder(theme.color(.divider)))
     }
 
@@ -234,16 +375,17 @@ private struct MessageCard: View {
         return (find.query, match?.messageID == message.messageID ? match?.index : nil)
     }
 
-    @ViewBuilder private func content(_ body: CardBody?) -> some View {
+    @ViewBuilder private func content(_ body: CardBody?, _ rendered: RenderedBody?) -> some View {
         let height = max(reader.heights[message.messageID] ?? Self.estimatedHeight, 20)
         switch body {
-        case .loaded(let loaded) where loaded.rendered.plainText != nil:
-            PlainTextBody(lines: loaded.rendered.plainText ?? [], find: plainFind)
+        case .loaded where rendered?.plainText != nil:
+            PlainTextBody(lines: rendered?.plainText ?? [], find: plainFind)
         case .loaded(let loaded):
-            let styled = loaded.rendered.isStyled
+            let rendered = rendered ?? loaded.rendered
+            let styled = rendered.isStyled
             Group {
                 if isLive {
-                    MessageWebView(html: loaded.rendered.html, messageID: message.messageID, reader: reader, find: model?.find)
+                    MessageWebView(html: rendered.html, messageID: message.messageID, reader: reader, find: model?.find)
                 } else {
                     Color.clear
                 }
@@ -252,7 +394,7 @@ private struct MessageCard: View {
             .frame(maxWidth: .infinity)
             .background(styled ? theme.color(.emailBackground) : .clear)
             .clipShape(RoundedRectangle(cornerRadius: styled && inThread ? 8 : 0))
-            .padding(.horizontal, styled && !inThread ? -Self.singleInset : 0)
+            .padding(.horizontal, styled && !inThread ? -Self.inset : 0)
         case .failed(let error):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Couldn't load this message").fontWeight(.semibold)
@@ -267,6 +409,28 @@ private struct MessageCard: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
         }
+    }
+}
+
+/// Shows or hides the earlier conversation quoted under a message.
+private struct HistoryButton: View {
+    @Environment(\.theme) private var theme
+    let isShown: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(theme.color(.secondaryText))
+                .frame(width: 34, height: 18)
+                .background(theme.color(.searchField), in: Capsule())
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(isShown ? "Hide Quoted Text" : "Show Quoted Text")
+        .accessibilityLabel(isShown ? "Hide Quoted Text" : "Show Quoted Text")
     }
 }
 
@@ -311,16 +475,40 @@ private struct CardHeader: View {
     let message: CachedMessage
     let details: MessageDetails?
     @Binding var showsDetails: Bool
+    /// Closes the message in a thread; its text can't be selected then, since a click closes it.
+    let close: (() -> Void)?
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: MessageCard.gap) {
+            if let close, details == nil {
+                summary
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Closes the message")
+            } else {
+                summary.textSelection(.enabled)
+            }
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(message.date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.secondaryText))
+                Button(showsDetails ? "Hide" : "Details") { showsDetails.toggle() }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.color(.accent))
+            }
+        }
+    }
+
+    private var summary: some View {
+        HStack(alignment: .top, spacing: MessageCard.gap) {
             Avatar(name: message.from?.displayName ?? "?")
             VStack(alignment: .leading, spacing: 2) {
                 Text(message.from?.displayName ?? "Unknown Sender")
                     .font(.system(size: 15, weight: .bold))
-                    .textSelection(.enabled)
-                Text(message.subject.isEmpty ? "(No Subject)" : message.subject)
-                    .textSelection(.enabled)
+                if close == nil { Text(message.subject.isEmpty ? "(No Subject)" : message.subject) }
                 if let details {
                     VStack(alignment: .leading, spacing: 2) {
                         line("From", details.from.map { [$0] } ?? [])
@@ -331,24 +519,13 @@ private struct CardHeader: View {
                         Text("Date: \(details.date.formatted(date: .complete, time: .standard))")
                     }
                     .foregroundStyle(theme.color(.secondaryText))
-                    .textSelection(.enabled)
                 } else {
                     Text(recipients)
                         .foregroundStyle(theme.color(.secondaryText))
                         .lineLimit(2)
-                        .textSelection(.enabled)
                 }
             }
             Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(message.date.formatted(date: .abbreviated, time: .shortened))
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.color(.secondaryText))
-                Button(showsDetails ? "Hide" : "Details") { showsDetails.toggle() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(theme.color(.accent))
-            }
         }
     }
 
@@ -368,7 +545,7 @@ private struct CardHeader: View {
 private struct Avatar: View {
     @Environment(\.theme) private var theme
     let name: String
-    var size: CGFloat = 38
+    var size: CGFloat = MessageCard.avatar
 
     var body: some View {
         Text(initials)

@@ -183,7 +183,8 @@ extension MailCache {
             isUnread: visible.contains { $0.isUnread },
             isFlagged: visible.contains { $0.has("STARRED") },
             sender: sender,
-            firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID
+            firstUnreadMessageID: counted.filter(\.isUnread).min { $0.date < $1.date }?.messageID,
+            unreadMessageIDs: Set(counted.filter(\.isUnread).map(\.messageID))
         )
     }
 

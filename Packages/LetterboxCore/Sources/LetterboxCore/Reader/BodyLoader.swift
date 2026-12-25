@@ -65,7 +65,7 @@ public struct BodyLoader: Sendable {
     @concurrent public func load(_ message: CachedMessage, palette: ReaderPalette) async throws -> LoadedBody {
         let body = try await cachedOrFetched(message)
         let allowed = try loadsRemoteImages() || cache.isImageAllowed(Self.key(.message, message)) || (!message.fromAddress.isEmpty && cache.isImageAllowed(Self.key(.sender, message)))
-        let rendered = BodyRenderer.render(html: body.html, text: body.text, inlineImages: body.inlineImages, allowRemote: allowed, palette: palette)
+        let rendered = BodyRenderer.render(html: body.html, text: body.text, inlineImages: body.inlineImages, allowRemote: allowed, palette: palette, trimsHistory: !QuotedHistory.isForward(subject: message.subject))
         let signIn = try findSignIn(message, in: body)
         return LoadedBody(rendered: rendered, attachments: body.attachments.filter { !$0.isInline || body.html == nil }, remoteAllowed: allowed, signIn: signIn)
     }

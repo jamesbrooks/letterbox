@@ -8,6 +8,28 @@ public struct RenderedBody: Sendable, Equatable {
     public var isStyled: Bool = false
     /// Mail with no HTML part, line by line, so the reader can show it without a web view.
     public var plainText: [PlainTextLine]?
+    /// The same mail without the earlier conversation quoted at its end, when it has any.
+    public var trimmed: TrimmedBody?
+
+    /// What a reader that hides quoted history draws.
+    public func shown(withHistory: Bool) -> RenderedBody {
+        guard !withHistory, let trimmed else { return self }
+        return RenderedBody(html: trimmed.html, blockedRemoteContent: trimmed.blockedRemoteContent, isStyled: trimmed.isStyled, plainText: trimmed.plainText)
+    }
+}
+
+public struct TrimmedBody: Sendable, Equatable {
+    public var html: String
+    public var blockedRemoteContent: Bool
+    public var isStyled: Bool
+    public var plainText: [PlainTextLine]?
+
+    init(_ body: RenderedBody) {
+        html = body.html
+        blockedRemoteContent = body.blockedRemoteContent
+        isStyled = body.isStyled
+        plainText = body.plainText
+    }
 }
 
 public struct PlainTextLine: Sendable, Equatable {
@@ -46,11 +68,24 @@ public enum BodyRenderer {
         return "default-src 'none'; style-src 'unsafe-inline'\(remote); img-src data:\(remote); font-src data:\(remote); media-src 'none'; script-src 'none'; form-action 'none'"
     }
 
-    public static func render(html: String?, text: String?, inlineImages: [String: String] = [:], allowRemote: Bool, palette: ReaderPalette = .light) -> RenderedBody {
+    public static func render(html: String?, text: String?, inlineImages: [String: String] = [:], allowRemote: Bool, palette: ReaderPalette = .light, trimsHistory: Bool = true) -> RenderedBody {
         if let html, !html.isEmpty {
-            return sanitize(html, inlineImages: inlineImages, allowRemote: allowRemote, palette: palette)
+            var body = sanitize(html, inlineImages: inlineImages, allowRemote: allowRemote, palette: palette)
+            if trimsHistory, let own = QuotedHistory.removed(fromHTML: html) {
+                body.trimmed = TrimmedBody(sanitize(own, inlineImages: inlineImages, allowRemote: allowRemote, palette: palette))
+            }
+            return body
         }
-        return RenderedBody(html: wrap(plainTextHTML(text ?? ""), allowRemote: false, styled: false, palette: palette, extraHead: ""), blockedRemoteContent: false, plainText: plainTextLines(text ?? ""))
+        var body = plainBody(text ?? "", palette: palette)
+        let lines = (text ?? "").replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        if trimsHistory, let count = QuotedHistory.ownLineCount(in: lines) {
+            body.trimmed = TrimmedBody(plainBody(lines[..<count].joined(separator: "\n"), palette: palette))
+        }
+        return body
+    }
+
+    private static func plainBody(_ text: String, palette: ReaderPalette) -> RenderedBody {
+        RenderedBody(html: wrap(plainTextHTML(text), allowRemote: false, styled: false, palette: palette, extraHead: ""), blockedRemoteContent: false, plainText: plainTextLines(text))
     }
 
     public static func plainTextLines(_ text: String) -> [PlainTextLine] {

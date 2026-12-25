@@ -99,8 +99,18 @@ final class ReaderFind {
 
     private func requestReveal() {
         guard let match = currentMatch else { return }
+        open(match)
         serial += 1
         reveal = Reveal(match: match, serial: serial)
+    }
+
+    /// Opens the message holding a match, and its quoted history when the match is in there.
+    private func open(_ match: Match) {
+        guard let reader, let body = reader.bodies[match.messageID]?.loaded?.rendered else { return }
+        reader.expand(match.messageID)
+        if body.trimmed != nil, match.index >= FindText.count(query, in: body.shown(withHistory: false)) {
+            reader.setHistory(true, for: match.messageID)
+        }
     }
 
     // MARK: Web views
@@ -135,7 +145,7 @@ final class ReaderFind {
     /// How far down its body the match sits, once that body is on screen.
     func offset(of match: Match, bodyHeight: Double) async -> Double? {
         guard let body = reader?.bodies[match.messageID]?.loaded else { return nil }
-        if let lines = body.rendered.plainText {
+        if let lines = body.rendered.shown(withHistory: reader?.historyShownIDs.contains(match.messageID) == true).plainText {
             let text = FindText.plainText(lines)
             let ranges = FindText.ranges(of: query, in: text)
             guard match.index < ranges.count, !text.isEmpty else { return nil }

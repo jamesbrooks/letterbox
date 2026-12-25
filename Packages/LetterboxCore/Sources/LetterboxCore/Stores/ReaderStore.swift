@@ -16,7 +16,6 @@ public enum CardBody: Sendable, Equatable {
 @Observable
 public final class ReaderStore {
     public private(set) var conversation: Conversation?
-    public private(set) var presentation = ConversationPresentation.mailStack
     /// The visible messages in display order.
     public private(set) var messages: [CachedMessage] = []
     public private(set) var isLoading = false
@@ -28,6 +27,12 @@ public final class ReaderStore {
     public private(set) var details: [String: MessageDetails] = [:]
     /// Last measured body heights, so a card without a web view keeps its size.
     public private(set) var heights: [String: Double] = [:]
+    /// Messages shown in full in a folded thread; the rest are one-line rows.
+    public private(set) var expandedIDs: Set<String> = []
+    /// Messages whose quoted history is showing.
+    public private(set) var historyShownIDs: Set<String> = []
+    /// Set when the thread opens, so opening or closing a row never moves others in or out of the fold.
+    private var foldedIDs: Set<String> = []
 
     @ObservationIgnored private let loader: BodyLoader?
     @ObservationIgnored private var threadTask: Task<Void, Never>?
@@ -38,7 +43,7 @@ public final class ReaderStore {
     @ObservationIgnored private var openedAt: Date?
     @ObservationIgnored private var zooms: [String: Double] = [:]
     /// Bodies of recently read messages, so reopening one within a couple of minutes needs no cache read or sanitising.
-    @ObservationIgnored private var recentBodies = ExpiringCache<String, RecentBody>(countLimit: 30, costLimit: 8_000_000, lifetime: 120) { $0.body.rendered.html.utf8.count }
+    @ObservationIgnored private var recentBodies = ExpiringCache<String, RecentBody>(countLimit: 30, costLimit: 8_000_000, lifetime: 120) { $0.body.rendered.html.utf8.count + ($0.body.rendered.trimmed?.html.utf8.count ?? 0) }
     /// Measured layouts of recently read messages, so a reopened card starts at its real size.
     @ObservationIgnored private var recentLayouts = ExpiringCache<String, CardLayout>(countLimit: 300, lifetime: 600)
 
@@ -94,6 +99,7 @@ public final class ReaderStore {
         openedAt = now()
         set(ConversationLayout.visible([conversation.message], opened: conversation.message))
         focusedID = conversation.message.messageID
+        expandedIDs = [conversation.message.messageID]
         logIfReady()
         guard let loader else { return }
         isLoading = true
@@ -102,9 +108,10 @@ public final class ReaderStore {
             guard let self, !Task.isCancelled, self.conversation?.id == conversation.id else { return }
             let visible = ConversationLayout.visible(thread.filter { !$0.has("TRASH") || conversation.message.has("TRASH") }, opened: conversation.message)
             self.set(visible)
-            self.presentation = ConversationPresentation.choose(for: conversation, messages: visible)
             let target = ConversationLayout.initialTarget(visible, opened: conversation.message, firstUnreadID: conversation.firstUnreadMessageID)
             self.focusedID = target?.messageID
+            self.expandedIDs = ConversationLayout.expanded(visible, unread: conversation.unreadMessageIDs, target: target?.messageID)
+            self.foldedIDs = ConversationLayout.folded(self.chronological.map(\.messageID), expanded: self.expandedIDs)
             self.isLoading = false
             self.logIfReady()
             if let target {
@@ -114,14 +121,21 @@ public final class ReaderStore {
         }
     }
 
-    /// Re-reads the open thread from the cache, as after undoing a per-card delete.
+    /// Picks up mail that reached the open thread after it was selected.
+    public func refresh() {
+        if !isLoading { reload() }
+    }
+
+    /// Re-reads the open thread from the cache, as after undoing a per-card delete; messages new to it start open.
     public func reload() {
         guard let conversation, let loader else { return }
         threadTask?.cancel()
         threadTask = Task { [weak self] in
             let thread = (try? await loader.thread(accountID: conversation.accountID, threadID: conversation.threadID)) ?? []
             guard let self, !Task.isCancelled, self.conversation?.id == conversation.id else { return }
+            let known = Set(self.chronological.map(\.messageID))
             self.set(ConversationLayout.visible(thread.filter { !$0.has("TRASH") }, opened: conversation.message))
+            self.expandedIDs.formUnion(self.chronological.map(\.messageID).filter { !known.contains($0) })
         }
     }
 
@@ -131,13 +145,40 @@ public final class ReaderStore {
         if focusedID == messageID {
             let index = messages.firstIndex { $0.messageID == messageID } ?? 0
             let rest = messages.filter { $0.messageID != messageID }
-            focusedID = rest[min(index, rest.count - 1)].messageID
+            let next = rest.last { expandedIDs.contains($0.messageID) } ?? rest[min(index, rest.count - 1)]
+            focusedID = next.messageID
+            expand(next.messageID)
         }
         set(chronological.filter { $0.messageID != messageID })
     }
 
     public func focus(_ message: CachedMessage) {
         if focusedID != message.messageID { focusedID = message.messageID }
+    }
+
+    public var threadItems: [ThreadItem] { ConversationLayout.items(messages, folded: foldedIDs) }
+
+    public func toggle(_ message: CachedMessage) {
+        let id = message.messageID
+        if expandedIDs.remove(id) == nil {
+            expand(id)
+            focusedID = id
+        } else if focusedID == id, let open = chronological.last(where: { expandedIDs.contains($0.messageID) }) {
+            focusedID = open.messageID
+        }
+    }
+
+    /// Opens a message, listing the whole thread if it was folded away.
+    public func expand(_ id: String) {
+        expandedIDs.insert(id)
+        if foldedIDs.contains(id) { unfold() }
+    }
+
+    /// Lists every message until the thread is selected again.
+    public func unfold() { foldedIDs = [] }
+
+    public func setHistory(_ shown: Bool, for id: String) {
+        if shown { historyShownIDs.insert(id) } else { historyShownIDs.remove(id) }
     }
 
     /// Loads a card's body once; later calls reuse it until another thread opens.
@@ -172,7 +213,7 @@ public final class ReaderStore {
 
     public func setHeight(_ height: Double, zoom: Double = 1, for messageID: String) {
         zooms[messageID] = zoom
-        recentLayouts.set(CardLayout(height: height, zoom: zoom), for: messageID, now: now())
+        if !historyShownIDs.contains(messageID) { recentLayouts.set(CardLayout(height: height, zoom: zoom), for: messageID, now: now()) }
         guard abs((heights[messageID] ?? 0) - height) >= 1 else { return }
         heights[messageID] = height
         logIfReady()
@@ -245,7 +286,7 @@ public final class ReaderStore {
         for (id, state) in bodies {
             if let body = state.loaded { recentBodies.set(RecentBody(palette: palette, body: body), for: id, now: time) }
         }
-        for (id, height) in heights {
+        for (id, height) in heights where !historyShownIDs.contains(id) {
             recentLayouts.set(CardLayout(height: height, zoom: zooms[id] ?? 1), for: id, now: time)
         }
         recentBodies.removeExpired(now: time)
@@ -266,6 +307,8 @@ public final class ReaderStore {
         focusedID = nil
         isLoading = false
         openedAt = nil
-        presentation = .mailStack
+        expandedIDs = []
+        foldedIDs = []
+        historyShownIDs = []
     }
 }

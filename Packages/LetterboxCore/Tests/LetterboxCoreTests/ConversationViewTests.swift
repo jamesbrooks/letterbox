@@ -65,13 +65,6 @@ struct ConversationViewTests {
         #expect(ConversationLayout.live(ids: ids, visible: [], target: "other-thread").isEmpty)
     }
 
-    @Test func presentationDefaultsToTheMailStack() throws {
-        let messages = [message("a", minutes: 1)]
-        let conversation = try #require(Conversation.build(from: messages, labelID: "INBOX").first)
-        #expect(ConversationPresentation.choose(for: conversation, messages: messages) == .mailStack)
-        #expect(ReaderStore(loader: nil).presentation == .mailStack)
-    }
-
     @Test func readerStacksTheThreadAndScrollsToTheFirstUnread() async throws {
         try await synced()
         let conversation = try conversation()
