@@ -178,7 +178,20 @@ public final class ReaderStore {
     public func unfold() { foldedIDs = [] }
 
     public func setHistory(_ shown: Bool, for id: String) {
-        if shown { historyShownIDs.insert(id) } else { historyShownIDs.remove(id) }
+        if shown {
+            historyShownIDs.insert(id)
+            zooms[id] = nil
+        } else {
+            historyShownIDs.remove(id)
+            let layout = recentLayouts.value(for: id, now: now())
+            zooms[id] = layout?.zoom
+            if let layout { heights[id] = layout.height }
+        }
+    }
+
+    /// Whether anything above a message is open, so a thread can't simply start at the top.
+    public func hasOpenMessage(before id: String) -> Bool {
+        messages.prefix { $0.messageID != id }.contains { expandedIDs.contains($0.messageID) }
     }
 
     /// Loads a card's body once; later calls reuse it until another thread opens.

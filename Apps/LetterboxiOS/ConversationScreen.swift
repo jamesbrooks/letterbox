@@ -3,7 +3,7 @@ import QuickLook
 import SwiftUI
 import WebKit
 
-/// Mail's conversation stack: every message as a card, bodies and web views only near the visible area.
+/// The thread, with messages already read folded to rows; bodies and web views only near the visible area.
 struct ConversationScreen: View {
     @Environment(\.theme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -26,31 +26,32 @@ struct ConversationScreen: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: isThread ? 10 : 16) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 Text(conversation.subject)
                     .font(.title2.bold())
-                    .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
+                    .padding(.horizontal, MessageCard.inset)
                     .padding(.top, 8)
                 Text(countLabel)
                     .accessibilityIdentifier("open-\(conversation.id)")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(theme.color(.secondaryText))
-                    .padding(.horizontal, MessageCard.singleInset - MessageCard.edge)
+                    .padding(EdgeInsets(top: 4, leading: MessageCard.inset, bottom: isThread ? 12 : 16, trailing: MessageCard.inset))
                     .id("header")
-                ForEach(reader.messages, id: \.messageID) { message in
-                    MessageCard(message: message, reader: reader, inThread: isThread, isLive: live.contains(message.messageID), isFocused: isThread && reader.focusedID == message.messageID, preview: $preview, edit: { model.editDraft(message) })
-                        .id(message.messageID)
-                        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
-                            if isVisible { visible.insert(message.messageID) } else { visible.remove(message.messageID) }
-                        }
+                let live = live
+                ForEach(reader.threadItems) { item in
+                    switch item {
+                    case .message(let message): row(message, isLive: live.contains(message.messageID))
+                    case .fold(_, let count): FoldRow(count: count, inset: MessageCard.inset, size: MessageCard.avatar) { change { reader.unfold() } }
+                    }
                 }
             }
             .scrollTargetLayout()
-            .padding(EdgeInsets(top: 0, leading: MessageCard.edge, bottom: 24, trailing: MessageCard.edge))
+            .padding(.bottom, 24)
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .scrollPosition($position)
         .background(theme.color(.reader))
+        .background { ThreadUpdates(reader: reader, mail: model.mail) }
         .accessibilityIdentifier("reader")
         .accessibilityLabel(countLabel)
         .navigationBarTitleDisplayMode(.inline)
@@ -63,13 +64,44 @@ struct ConversationScreen: View {
             pinned = request.messageID
             try? await Task.sleep(for: .milliseconds(30))
             guard !Task.isCancelled else { return }
-            scroll(to: request.messageID)
+            place(request.messageID)
         }
         .onChange(of: reader.heights) { old, new in keepPlace(old: old, new: new) }
         .onAppear { open(conversation) }
         .onChange(of: conversation.id) { open(conversation) }
         .toolbar { bottomBar }
         .quickLookPreview($preview)
+    }
+
+    private func row(_ message: CachedMessage, isLive: Bool) -> some View {
+        let id = message.messageID
+        return VStack(spacing: 0) {
+            if isThread { theme.color(.divider).frame(height: 1) }
+            if isThread, !reader.expandedIDs.contains(id) {
+                ClosedRow(message: message) { change { reader.toggle(message) } }
+            } else {
+                MessageCard(
+                    message: message,
+                    reader: reader,
+                    inThread: isThread,
+                    isLive: isLive,
+                    preview: $preview,
+                    edit: { model.editDraft(message) },
+                    close: { change { reader.toggle(message) } },
+                    compose: { model.compose($0, to: message) }
+                )
+            }
+        }
+        .id(id)
+        .onScrollVisibilityChange(threshold: 0.01) { isVisible in
+            if isVisible { visible.insert(id) } else { visible.remove(id) }
+        }
+    }
+
+    /// Opening or closing something means the reader has taken over from the opening position.
+    private func change(_ action: () -> Void) {
+        pinned = nil
+        action()
     }
 
     private func open(_ conversation: Conversation) {
@@ -146,10 +178,15 @@ struct ConversationScreen: View {
         }
     }
 
+    /// Where a thread opens: the top while only closed rows sit above the message, so they stay in view.
+    private func place(_ id: String) {
+        if reader.hasOpenMessage(before: id) { scroll(to: id) } else { position.scrollTo(edge: .top) }
+    }
+
     /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
     private func keepPlace(old: [String: Double], new: [String: Double]) {
         if let pinned {
-            scroll(to: pinned)
+            place(pinned)
             return
         }
         let ids = reader.messages.map(\.messageID)
@@ -165,35 +202,77 @@ struct ConversationScreen: View {
     /// Cards that hold a web view: those on screen plus one either side.
     private var live: Set<String> {
         let request = reader.scrollRequest.map(\.messageID).flatMap { contains($0) ? $0 : nil }
-        return ConversationLayout.live(ids: reader.messages.map(\.messageID), visible: visible, target: request ?? reader.focusedID)
+        return ConversationLayout.live(ids: reader.messages.map(\.messageID).filter(reader.expandedIDs.contains), visible: visible, target: request ?? reader.focusedID)
     }
 
     private func contains(_ id: String) -> Bool { reader.messages.contains { $0.messageID == id } }
+}
+
+/// A message that isn't open: who, the start of what they wrote, and when.
+private struct ClosedRow: View {
+    @Environment(\.theme) private var theme
+    let message: CachedMessage
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: 10) {
+                Avatar(name: message.from?.displayName ?? "?")
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(message.from?.displayName ?? "Unknown Sender")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 6)
+                        if message.hasAttachment {
+                            Image(systemName: "paperclip")
+                                .accessibilityLabel("Has attachment")
+                                .font(.footnote)
+                                .foregroundStyle(theme.color(.secondaryText))
+                        }
+                        Text(DayGrouping().timeLabel(for: message.date))
+                            .font(.footnote)
+                            .foregroundStyle(theme.color(.secondaryText))
+                            .layoutPriority(1)
+                    }
+                    Text(message.snippet)
+                        .font(.subheadline)
+                        .foregroundStyle(theme.color(.secondaryText))
+                }
+                .lineLimit(1)
+            }
+            .padding(.horizontal, MessageCard.inset)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Opens the message")
+    }
 }
 
 private struct MessageCard: View {
     @Environment(\.theme) private var theme
     let message: CachedMessage
     let reader: ReaderStore
-    /// Only threads of two or more draw each message as a card; a lone message sits on the reader.
     let inThread: Bool
     let isLive: Bool
-    let isFocused: Bool
     @Binding var preview: URL?
     let edit: () -> Void
+    let close: () -> Void
+    let compose: (ComposeKind) -> Void
     @State private var showsDetails = false
     static let estimatedHeight = 120.0
-    static let edge: CGFloat = 8
-    static let singleInset: CGFloat = 16
-    static let cardInset: CGFloat = 14
+    static let inset: CGFloat = 16
+    static let avatar: CGFloat = 38
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails)
+            CardHeader(message: message, details: showsDetails ? reader.details[message.messageID] : nil, showsDetails: $showsDetails, close: inThread ? close : nil, compose: compose)
                 .onChange(of: showsDetails) { _, shown in if shown { reader.loadDetails(for: message) } }
-            theme.color(.divider)
-                .frame(height: 1)
-                .padding(.top, 10)
+            if !inThread {
+                theme.color(.divider)
+                    .frame(height: 1)
+                    .padding(.top, 10)
+            }
             if message.has("DRAFT") {
                 HStack {
                     Text("This message is a draft.")
@@ -208,41 +287,41 @@ private struct MessageCard: View {
                 .padding(.top, 12)
             }
             let body = reader.bodies[message.messageID]
-            if body?.loaded?.rendered.blockedRemoteContent == true {
+            let showsHistory = reader.historyShownIDs.contains(message.messageID)
+            let rendered = body?.loaded?.rendered.shown(withHistory: showsHistory)
+            if rendered?.blockedRemoteContent == true {
                 RemoteImagesBar(reader: reader, message: message)
                     .padding(.top, 12)
             }
-            content(body)
+            content(body, rendered)
                 .padding(.top, 12)
+            if body?.loaded?.rendered.trimmed != nil {
+                HistoryButton(isShown: showsHistory) { reader.setHistory(!showsHistory, for: message.messageID) }
+            }
             if let attachments = body?.loaded?.attachments, !attachments.isEmpty {
                 AttachmentStrip(attachments: attachments, message: message, reader: reader, preview: $preview)
                     .padding(.top, 12)
             }
         }
-        .padding(.horizontal, inThread ? Self.cardInset : Self.singleInset - Self.edge)
+        .padding(.horizontal, Self.inset)
         .padding(.vertical, inThread ? 14 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if inThread { RoundedRectangle(cornerRadius: 12).fill(theme.color(.messageCard)) }
-        }
-        .overlay {
-            if isFocused { RoundedRectangle(cornerRadius: 12).strokeBorder(theme.color(.accent).opacity(0.7), lineWidth: 1.5) }
-        }
         .contentShape(Rectangle())
-        .simultaneousGesture(TapGesture().onEnded { reader.focus(message) })
+        .simultaneousGesture(TapGesture().onEnded { if reader.expandedIDs.contains(message.messageID) { reader.focus(message) } })
         .onAppear { reader.requestBody(message) }
     }
 
-    @ViewBuilder private func content(_ body: CardBody?) -> some View {
+    @ViewBuilder private func content(_ body: CardBody?, _ rendered: RenderedBody?) -> some View {
         let height = max(reader.heights[message.messageID] ?? Self.estimatedHeight, 20)
         switch body {
-        case .loaded(let loaded) where loaded.rendered.plainText != nil:
-            PlainTextBody(lines: loaded.rendered.plainText ?? [])
+        case .loaded where rendered?.plainText != nil:
+            PlainTextBody(lines: rendered?.plainText ?? [])
         case .loaded(let loaded):
-            let styled = loaded.rendered.isStyled
+            let rendered = rendered ?? loaded.rendered
+            let styled = rendered.isStyled
             Group {
                 if isLive {
-                    MessageWebView(html: loaded.rendered.html, messageID: message.messageID, reader: reader)
+                    MessageWebView(html: rendered.html, messageID: message.messageID, reader: reader)
                 } else {
                     Color.clear
                 }
@@ -251,7 +330,7 @@ private struct MessageCard: View {
             .frame(maxWidth: .infinity)
             .background(styled ? theme.color(.emailBackground) : .clear)
             .clipShape(RoundedRectangle(cornerRadius: styled && inThread ? 8 : 0))
-            .padding(.horizontal, styled && !inThread ? -(Self.singleInset - Self.edge) : 0)
+            .padding(.horizontal, styled && !inThread ? -Self.inset : 0)
         case .failed(let error):
             VStack(alignment: .leading, spacing: 4) {
                 Text("Couldn't load this message").fontWeight(.semibold)
@@ -297,6 +376,9 @@ private struct CardHeader: View {
     let message: CachedMessage
     let details: MessageDetails?
     @Binding var showsDetails: Bool
+    /// Closes the message in a thread.
+    let close: (() -> Void)?
+    let compose: (ComposeKind) -> Void
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
@@ -330,12 +412,37 @@ private struct CardHeader: View {
                         .foregroundStyle(theme.color(.secondaryText))
                         .lineLimit(2)
                 }
-                Button(showsDetails ? "Hide" : "Details") { showsDetails.toggle() }
-                    .buttonStyle(.plain)
-                    .font(.footnote)
-                    .foregroundStyle(theme.color(.accent))
+                HStack {
+                    Button(showsDetails ? "Hide" : "Details") { showsDetails.toggle() }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(theme.color(.accent))
+                    if close != nil {
+                        Spacer(minLength: 0)
+                        replyMenu
+                    }
+                }
+                .font(.footnote)
             }
         }
+        .contentShape(Rectangle())
+        .onTapGesture { if details == nil { close?() } }
+        .accessibilityAction(named: "Close Message") { close?() }
+    }
+
+    private var replyMenu: some View {
+        Menu {
+            Button("Reply", systemImage: "arrowshape.turn.up.left") { compose(.reply) }
+            Button("Reply All", systemImage: "arrowshape.turn.up.left.2") { compose(.replyAll) }
+            Button("Forward", systemImage: "arrowshape.turn.up.right") { compose(.forward) }
+        } label: {
+            Image(systemName: "arrowshape.turn.up.left")
+                .font(.body)
+                .foregroundStyle(theme.color(.secondaryText))
+                .padding(12)
+                .contentShape(Rectangle())
+        }
+        .padding(-12)
+        .accessibilityLabel("Reply to This Message")
     }
 
     @ViewBuilder private func line(_ name: String, _ addresses: [EmailAddress]) -> some View {
@@ -354,7 +461,7 @@ private struct CardHeader: View {
 private struct Avatar: View {
     @Environment(\.theme) private var theme
     let name: String
-    var size: CGFloat = 38
+    var size: CGFloat = MessageCard.avatar
 
     var body: some View {
         Text(initials)

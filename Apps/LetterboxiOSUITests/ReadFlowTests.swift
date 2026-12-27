@@ -87,4 +87,59 @@ final class ReadFlowTests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 2), "no web view on reopen")
         XCTAssertEqual(body.frame.height, height, accuracy: 1, "the reopened card started at another height")
     }
+
+    func testThreadFoldsReadMessagesAndHidesQuotedHistory() {
+        let list = app.collectionViews["messageList"]
+        XCTAssertTrue(list.waitForExistence(timeout: 10), "the Inbox didn't open")
+        let row = list.staticTexts["Re: Kitchen renovation"].firstMatch
+        for _ in 0 ..< 6 where !row.isHittable { list.swipeUp() }
+        row.tap()
+
+        let fold = app.buttons["Show 44 more messages"]
+        XCTAssertTrue(fold.waitForExistence(timeout: 10), "the read messages didn't fold")
+        capture("folded")
+        let quote = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'old quote says'")).firstMatch
+        XCTAssertFalse(quote.exists)
+        app.buttons["Show Quoted Text"].firstMatch.tap()
+        XCTAssertTrue(quote.waitForExistence(timeout: 5), "the history didn't show")
+        app.buttons["Hide Quoted Text"].firstMatch.tap()
+
+        let reader = app.scrollViews["reader"]
+        let ordered = app.webViews.staticTexts["Bench is ordered."]
+        for _ in 0 ..< 3 where !ordered.exists || ordered.frame.isEmpty || !ordered.isHittable { reader.swipeUp() }
+        XCTAssertTrue(ordered.isHittable, "the HTML message isn't on screen")
+        let height = ordered.frame.height
+        capture("html")
+        XCTAssertFalse(app.webViews.staticTexts["Is the bench ordered yet?"].exists)
+        app.buttons.matching(identifier: "Show Quoted Text").allElementsBoundByIndex.last?.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Is the bench ordered yet?"].waitForExistence(timeout: 5), "the HTML history didn't show")
+        XCTAssertEqual(ordered.frame.height, height, accuracy: 1, "showing the history changed the text size")
+        capture("history")
+
+        for _ in 0 ..< 4 where !fold.isHittable { reader.swipeDown() }
+        fold.tap()
+        XCTAssertFalse(fold.exists)
+        capture("unfolded")
+
+        let closed = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Message 1 of'")).firstMatch
+        let top = closed.frame.minY
+        closed.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message 1 of'")).firstMatch.waitForExistence(timeout: 5), "the row didn't open")
+        XCTAssertFalse(closed.exists)
+        app.staticTexts["Sam Lee"].firstMatch.tap()
+        XCTAssertTrue(closed.waitForExistence(timeout: 5), "the message didn't close")
+        XCTAssertEqual(closed.frame.minY, top, accuracy: 1, "the page moved")
+
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.buttons["Show 47 more messages"].waitForExistence(timeout: 5), "reselecting didn't fold the thread again")
+    }
+
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
 }

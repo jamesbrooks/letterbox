@@ -34,7 +34,7 @@ struct ConversationView: View {
                 ForEach(reader.threadItems) { item in
                     switch item {
                     case .message(let message): row(message, isLive: live.contains(message.messageID))
-                    case .fold(_, let count): FoldRow(count: count) { change { reader.unfold() } }
+                    case .fold(_, let count): FoldRow(count: count, inset: MessageCard.inset, size: MessageCard.avatar) { change { reader.unfold() } }
                     }
                 }
             }
@@ -154,11 +154,7 @@ struct ConversationView: View {
 
     /// Where a thread opens: the top while only closed rows sit above the message, so they stay in view.
     private func place(_ id: String) {
-        if reader.messages.prefix(while: { $0.messageID != id }).contains(where: { reader.expandedIDs.contains($0.messageID) }) {
-            scroll(to: id)
-        } else {
-            position.scrollTo(edge: .top)
-        }
+        if reader.hasOpenMessage(before: id) { scroll(to: id) } else { position.scrollTo(edge: .top) }
     }
 
     /// Bodies settling above the visible cards would push them down, so the offset moves by the same amount.
@@ -182,28 +178,6 @@ struct ConversationView: View {
         if model?.readerParked == true { return [] }
         let request = reader.scrollRequest.map(\.messageID).flatMap { contains($0) ? $0 : nil }
         return ConversationLayout.live(ids: reader.messages.map(\.messageID).filter(reader.expandedIDs.contains), visible: visible, target: request ?? reader.focusedID)
-    }
-}
-
-/// Rereads the open thread when mail arrives in it; its own view, so list changes don't rebuild the messages.
-private struct ThreadUpdates: View {
-    let reader: ReaderStore
-    let mail: MailStore
-
-    private struct State: Equatable {
-        var count: Int
-        var newestID: String
-    }
-
-    private var state: State? {
-        guard let id = reader.conversation?.id, let current = mail.conversation(id: id) else { return nil }
-        return State(count: current.count, newestID: current.message.messageID)
-    }
-
-    var body: some View {
-        Color.clear.onChange(of: state) { old, new in
-            if old != nil, new != nil { reader.refresh() }
-        }
     }
 }
 
@@ -245,38 +219,6 @@ private struct ClosedRow: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .accessibilityHint("Opens the message")
-    }
-}
-
-/// Stands for the messages between two closed rows; clicking it lists them all.
-private struct FoldRow: View {
-    @Environment(\.theme) private var theme
-    let count: Int
-    let unfold: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: unfold) {
-            ZStack(alignment: .leading) {
-                VStack(spacing: 4) {
-                    theme.color(.divider).frame(height: 1)
-                    theme.color(.divider).frame(height: 1)
-                }
-                Text("\(count)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(theme.color(isHovered ? .accent : .secondaryText))
-                    .frame(width: MessageCard.avatar, height: MessageCard.avatar)
-                    .background(theme.color(.reader), in: Circle())
-                    .overlay(Circle().strokeBorder(theme.color(isHovered ? .accent : .divider)))
-                    .padding(.leading, MessageCard.inset)
-            }
-            .frame(height: 50)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-        .help("Show \(count) more messages")
-        .accessibilityLabel("Show \(count) more messages")
     }
 }
 
@@ -409,28 +351,6 @@ private struct MessageCard: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: height)
         }
-    }
-}
-
-/// Shows or hides the earlier conversation quoted under a message.
-private struct HistoryButton: View {
-    @Environment(\.theme) private var theme
-    let isShown: Bool
-    let toggle: () -> Void
-
-    var body: some View {
-        Button(action: toggle) {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(theme.color(.secondaryText))
-                .frame(width: 34, height: 18)
-                .background(theme.color(.searchField), in: Capsule())
-                .padding(.vertical, 4)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(isShown ? "Hide Quoted Text" : "Show Quoted Text")
-        .accessibilityLabel(isShown ? "Hide Quoted Text" : "Show Quoted Text")
     }
 }
 

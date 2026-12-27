@@ -144,6 +144,24 @@ struct FoldedThreadTests {
         #expect(reader.expandedIDs.contains("m1"))
     }
 
+    @Test func hidingHistoryRestoresTheSizeItHadBefore() async throws {
+        let reader = try await open((0 ..< 3).map { mail($0) })
+        reader.setHeight(100, zoom: 1.2, for: "m2")
+        reader.setHistory(true, for: "m2")
+        #expect(reader.zoom(for: "m2") == nil)
+        reader.setHeight(900, zoom: 0.5, for: "m2")
+        reader.setHistory(false, for: "m2")
+        #expect(reader.heights["m2"] == 100)
+        #expect(reader.zoom(for: "m2") == 1.2)
+    }
+
+    @Test func aThreadStartsAtTheTopUntilSomethingAboveIsOpen() async throws {
+        let reader = try await open((0 ..< 3).map { mail($0) })
+        #expect(!reader.hasOpenMessage(before: "m2"))
+        reader.toggle(reader.messages[0])
+        #expect(reader.hasOpenMessage(before: "m2"))
+    }
+
     @Test func aHeightWithHistoryShowingIsNotReused() async throws {
         let reader = try await open((0 ..< 3).map { mail($0) })
         reader.setHeight(100, for: "m2")

@@ -134,7 +134,9 @@ public enum DemoMail {
                 add("reno\(number)", thread: "reno", labels: fromSam ? (number >= 46 ? ["INBOX", "UNREAD"] : ["INBOX"]) : ["SENT"],
                     from: fromSam ? "Sam Lee <sam@example.net>" : mine, to: fromSam ? nil : "Sam Lee <sam@example.net>",
                     subject: number == 0 ? "Kitchen renovation" : "Re: Kitchen renovation", minutesAgo: Double(50 - number) * 170 + 15,
-                    text: "Message \(number + 1) of the renovation thread.\n\n" + paragraphs.joined(separator: "\n\n") + "\n\n\(fromSam ? "Sam" : "James")")
+                    text: "Message \(number + 1) of the renovation thread.\n\n" + paragraphs.joined(separator: "\n\n") + "\n\n\(fromSam ? "Sam" : "James")"
+                        + (number == 46 ? "\n\nOn 13 Dec 2026, James Brooks wrote:\n> Message 46 of the renovation thread.\n> The old quote says 2.6 m." : ""),
+                    html: number == 48 ? "<p>Message 49 of the renovation thread.</p><p>Bench is ordered.</p><p>Sam</p><blockquote type=\"cite\"><p>On 13 Dec 2026, James Brooks wrote:</p><p>Is the bench ordered yet?</p><blockquote type=\"cite\"><p>Not until the quote lands.</p></blockquote></blockquote>" : nil)
             }
             add("draft", labels: ["DRAFT"], from: mine, to: "Sam Lee <sam@example.net>", subject: "Weekend ride?", minutesAgo: 30, text: "Keen for a ride on Saturday morning?")
             if let alias {
