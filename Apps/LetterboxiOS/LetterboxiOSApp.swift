@@ -113,7 +113,11 @@ final class AppState {
 
     func becameActive() {
         configStore?.reload()
-        model?.mail.syncAll()
+        guard let model else { return }
+        Task {
+            await model.mail.syncAllAndWait()
+            await model.updateBadge()
+        }
     }
 
     /// Asks iOS for a Background App Refresh in about 15 minutes; iOS decides when it really runs.
@@ -202,7 +206,6 @@ final class AppModel {
     /// The window's undo manager, which shake to undo also uses.
     @ObservationIgnored weak var undoManager: UndoManager?
     @ObservationIgnored var toastTimer: Task<Void, Never>?
-    @ObservationIgnored private var badgeCount: Int?
     @ObservationIgnored private let isDemo: Bool
     @ObservationIgnored private(set) var config: AppConfig?
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
@@ -274,8 +277,6 @@ final class AppModel {
     }
 
     private func setBadge(_ count: Int) async {
-        guard count != badgeCount else { return }
-        badgeCount = count
         do {
             try await UNUserNotificationCenter.current().setBadgeCount(count)
         } catch {
