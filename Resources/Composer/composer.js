@@ -19,6 +19,20 @@
   };
   const editor = new Squire(root, { blockTag: 'DIV', sanitizeToDOMFragment: sanitize });
 
+  const pastedLooks = ['color', 'background', 'font', 'letter-spacing', 'min-height', 'caret-color'];
+  editor.addEventListener('willPaste', ({ detail }) => {
+    if (!detail.fragment || detail.html.includes('<!-- squire -->')) return;
+    detail.fragment.querySelectorAll('*').forEach((node) => {
+      ['color', 'bgcolor', 'background', 'class'].forEach((name) => node.removeAttribute(name));
+      const { fontWeight, fontStyle } = node.style;
+      pastedLooks.forEach((name) => node.style.removeProperty(name));
+      if (fontWeight !== 'normal') node.style.fontWeight = fontWeight;
+      if (fontStyle !== 'normal') node.style.fontStyle = fontStyle;
+      if (!node.getAttribute('style')) node.removeAttribute('style');
+      if (node.nodeName === 'SPAN' && !node.attributes.length) node.replaceWith(...node.childNodes);
+    });
+  });
+
   let changeTimer;
   editor.addEventListener('input', () => {
     clearTimeout(changeTimer);
