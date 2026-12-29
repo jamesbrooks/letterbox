@@ -31,6 +31,7 @@ struct ComposeView: View {
     @State private var showsLink = false
     @State private var linkURL = ""
     @State private var confirmCancel = false
+    @State private var confirmNoSubject = false
     @State private var problem: String?
 
     private var store: ComposeStore { session.store }
@@ -91,6 +92,10 @@ struct ComposeView: View {
             }
             Button("Remove Link") { session.squire.run("link", nil) }
             Button("Cancel", role: .cancel) { linkURL = "" }
+        }
+        .alert("Send this message without a subject?", isPresented: $confirmNoSubject) {
+            Button("Send Anyway") { send(allowingNoSubject: true) }
+            Button("Cancel", role: .cancel) { focus = .subject }
         }
         .alert("This message can't be sent yet", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
             Button("OK", role: .cancel) {}
@@ -288,16 +293,18 @@ struct ComposeView: View {
         }
     }
 
-    private func send() {
+    private func send(allowingNoSubject: Bool = false) {
         guard !store.isSending else { return }
         for field in [ComposeField.to, .cc, .bcc] { commit(field) }
         Task {
-            switch await store.send() {
+            switch await store.send(allowingNoSubject: allowingNoSubject) {
             case .queued(let id):
                 model.composing = nil
                 model.mail.sendQueued(id)
             case .needsPassword(let server, let username):
                 session.passwordPrompt = PasswordPrompt(server: server, username: username)
+            case .needsSubject:
+                confirmNoSubject = true
             case .invalid(let reason):
                 problem = reason
             }

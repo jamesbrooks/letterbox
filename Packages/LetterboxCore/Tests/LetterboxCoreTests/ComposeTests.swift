@@ -98,6 +98,15 @@ struct ComposeTests {
         #expect(store.selectedFrom == work)
     }
 
+    @Test func sendWithoutASubjectAsksFirst() async throws {
+        var draft = try #require(factory.new(accountID: "work"))
+        draft.to = [EmailAddress(name: nil, address: "ann@friends.example")]
+        draft.subject = " "
+        let store = ComposeStore(draft: draft, services: services, config: config)
+        #expect(await store.send() == .needsSubject)
+        guard case .queued = await store.send(allowingNoSubject: true) else { Issue.record("not queued"); return }
+    }
+
     @Test func purelymailSendAsksForThePasswordFirst() async throws {
         let store = ComposeStore(draft: try await factory.respond(.reply, to: try await cached("m1")), services: services, config: config)
         #expect(await store.send() == .needsPassword(server: "purelymail", username: "login@mailhost.example"))

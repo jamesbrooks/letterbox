@@ -5,6 +5,7 @@ public enum SendOutcome: Equatable, Sendable {
     case queued(Int64)
     /// The SMTP server for this From has no password yet.
     case needsPassword(server: String, username: String)
+    case needsSubject
     case invalid(String)
 }
 
@@ -141,7 +142,7 @@ public final class ComposeStore: Identifiable {
         try? await services.drafts.delete(snapshot)
     }
 
-    public func send() async -> SendOutcome {
+    public func send(allowingNoSubject: Bool = false) async -> SendOutcome {
         autosave?.cancel()
         if let saving { await saving.value }
         if let currentHTML { draft.html = await currentHTML() }
@@ -154,6 +155,7 @@ public final class ComposeStore: Identifiable {
             let stored = (try? services.passwords.password(for: server.username)) ?? nil
             if stored?.isEmpty ?? true { return .needsPassword(server: name, username: server.username) }
         }
+        if !allowingNoSubject, draft.subject.allSatisfy(\.isWhitespace) { return .needsSubject }
         isSending = true
         defer { isSending = false }
         do {

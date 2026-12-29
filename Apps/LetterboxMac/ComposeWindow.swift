@@ -47,16 +47,25 @@ final class ComposeWindows: NSObject, NSWindowDelegate {
     }
 
     /// Queues the message; the window closes and Undo Send appears in the main window.
-    func send(from window: NSWindow?) {
+    func send(from window: NSWindow?, allowingNoSubject: Bool = false) {
         guard let window, let session = session(for: window), !session.store.isSending else { return }
         Task {
-            switch await session.store.send() {
+            switch await session.store.send(allowingNoSubject: allowingNoSubject) {
             case .queued(let id):
                 closing.insert(ObjectIdentifier(window))
                 window.close()
                 model?.mail.sendQueued(id)
             case .needsPassword(let server, let username):
                 session.passwordPrompt = PasswordPrompt(server: server, username: username)
+            case .needsSubject:
+                let alert = NSAlert()
+                alert.messageText = "Send this message without a subject?"
+                alert.addButton(withTitle: "Send Anyway")
+                alert.addButton(withTitle: "Cancel")
+                alert.beginSheetModal(for: window) { response in
+                    guard response == .alertFirstButtonReturn else { return }
+                    Task { @MainActor in self.send(from: window, allowingNoSubject: true) }
+                }
             case .invalid(let reason):
                 let alert = NSAlert()
                 alert.messageText = "This message can't be sent yet"
